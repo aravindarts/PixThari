@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Copy,
-  FileImage,
   FlipHorizontal2,
   FlipVertical2,
   Grid,
@@ -62,7 +61,7 @@ export function EditorView() {
     addShapeElement, addDecorationElement, importCustomDecoration, duplicateElement,
     toggleElementVisible, toggleElementLock, renameElement, moveLayerZ,
     copyPhotoStyle, pastePhotoStyle, saveCurrentStyle, applySavedStyle, resetSelectedPhotoStyle,
-    checkMissingPhotos, relinkMissingFolder, importPsdToSpread,
+    checkMissingPhotos, relinkMissingFolder,
   } = store;
 
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -330,7 +329,6 @@ export function EditorView() {
                 <button onClick={() => setCanvasZoom(canvasZoom + 0.15)} className="p-1 rounded hover:bg-hover text-muted cursor-pointer" title="Zoom in"><ZoomIn size={12} /></button>
                 <button onClick={() => toggleGuide('grid')} className={`p-1 rounded cursor-pointer ${showGrid ? 'text-indigo-300 bg-indigo-500/15' : 'text-muted hover:bg-hover'}`} title="Toggle grid overlay"><Grid size={12} /></button>
                 <button onClick={() => setSnapEnabled(!snapEnabled)} className={`p-1 rounded cursor-pointer ${snapEnabled ? 'text-amber-400 bg-amber-500/12' : 'text-muted hover:bg-hover'}`} title="Toggle smart snap guides"><Magnet size={12} /></button>
-                <button onClick={importPsdToSpread} disabled={spread.isLocked} className="inline-flex items-center gap-1 px-2 py-1 rounded bg-elevated border border-line hover:bg-hover text-[11px] cursor-pointer disabled:opacity-40" title="Import layered Photoshop PSD"><FileImage size={11} /> PSD</button>
                 <button onClick={() => addTextBox('title')} disabled={spread.isLocked} className="inline-flex items-center gap-1 px-2 py-1 rounded bg-elevated border border-line hover:bg-hover text-[11px] cursor-pointer disabled:opacity-40"><Type size={11} /> Text</button>
                 <button onClick={() => toggleSpreadLock(spread.id)} title="Lock / unlock spread (Ctrl+Shift+L)" className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] cursor-pointer ${spread.isLocked ? 'bg-amber-500/15 border-accent text-accent' : 'bg-elevated border-line hover:bg-hover'}`}>
                   {spread.isLocked ? <Lock size={11} /> : <Unlock size={11} />} {spread.isLocked ? 'Locked' : 'Lock'}
