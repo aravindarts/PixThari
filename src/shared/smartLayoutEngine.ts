@@ -131,7 +131,7 @@ export function rankSmartLayouts(
   const cropTolerance = opts.cropTolerance ?? 0.38;
   const gutterSafe = opts.gutterSafe ?? true;
   const heroSet = new Set(opts.heroPhotoIds || []);
-  const recentSet = new Set((opts.recentPresetIds || []).slice(-3));
+  const recentSet = new Set((opts.recentPresetIds || []).slice(-4));
 
   const { margin, gap } = densitySpacing(config, density, opts.marginMm, opts.gapMm);
   const fullBleed = opts.fullBleedHero && count === 1;
@@ -141,21 +141,31 @@ export function rankSmartLayouts(
 
   const allPresets = [...(opts.extraPresets || []), ...LAYOUT_PRESETS];
   const ratioClass = classifyCanvasRatio(config.trimWidthMm, config.trimHeightMm);
+  const halfW = config.trimWidthMm / 2;
+  const gHalf = (config.gutterWidthMm || 0) / 2;
 
-  // Strictly exclude intentional single-sided presets (e.g. Left/Right Page Feature) from ordinary automatic spreads,
-  // and filter out presets incompatible with the spread's aspect ratio!
+  // ─── Strict Hard-Constraint Filtering BEFORE aesthetic ranking ────────────
+  // 1. Exclude intentional single-sided presets from ordinary automatic spreads
+  // 2. When gutterSafe (Strict Page 1/2) is enabled, exclude ALL presets with frames crossing 0.50 for multi-photo spreads!
+  const hasFrameCrossingCenter = (p: LayoutPreset) => {
+    const testFrames = computePresetFramesMm(p, container, fullBleed ? 0 : gap);
+    return testFrames.some((fr) => fr.x < halfW + gHalf && fr.x + fr.w > halfW - gHalf);
+  };
+
   const compatiblePool = allPresets
     .filter((p) => !p.intentionalSingleSided)
     .filter((p) => p.supportedRatios.includes(ratioClass));
+  const strictSafeExact = gutterSafe && count > 1
+    ? compatiblePool.filter((p) => p.photoCount === count && !hasFrameCrossingCenter(p))
+    : [];
   const exactPool = compatiblePool.filter((p) => p.photoCount === count);
-  const pool = exactPool.length
+  const pool = strictSafeExact.length
+    ? strictSafeExact
+    : exactPool.length
     ? exactPool
     : allPresets.filter((p) => !p.intentionalSingleSided && p.photoCount === count).length
     ? allPresets.filter((p) => !p.intentionalSingleSided && p.photoCount === count)
     : allPresets.filter((p) => p.photoCount >= count).slice(0, 8);
-
-  const halfW = config.trimWidthMm / 2;
-  const gHalf = (config.gutterWidthMm || 0) / 2;
 
   const candidates: SmartLayoutCandidate[] = pool.map((preset) => {
     const framesMm = computePresetFramesMm(preset, container, fullBleed ? 0 : gap);
@@ -208,11 +218,14 @@ export function rankSmartLayouts(
     const hasCritical = hasEmptySide || maxCrop > 0.56 || (gutterSafe && unsafeGutterCrossings > 0);
     if (hasCritical) score = Math.min(score, 49);
     // Apply diversity penalty after cap so even fallback candidates alternate cleanly
-    if (recentSet.has(preset.id)) score -= 24;
+    if (recentSet.has(preset.id)) score -= 32;
 
     const elements: FreePhotoElement[] = framesMm.map((fr, i) => {
       const p = ordered[i];
       const frameAspect = fr.w / Math.max(1, fr.h);
+      const loss = p ? computeCropLoss(p.aspectRatio, frameAspect) : 0;
+      // Progressive subject-safe fallback: if even best compatible frame exceeds 42% crop loss, switch to Fit!
+      const autoFitMode = loss > 0.42 ? ('fit' as const) : ('fill' as const);
       return {
         id: makeId('el'),
         kind: 'photo',
@@ -229,7 +242,8 @@ export function rankSmartLayouts(
         crop: null,
         cropZoom: 1,
         cropPanX: 0,
-        cropPanY: p ? getSafeDefaultCropPanY(p.aspectRatio, frameAspect) : 0,
+        cropPanY: p && autoFitMode === 'fill' ? getSafeDefaultCropPanY(p.aspectRatio, frameAspect) : 0,
+        fitMode: autoFitMode,
         opacity: 1,
         visible: true,
       };

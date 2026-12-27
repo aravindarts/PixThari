@@ -270,7 +270,7 @@ export function Modals() {
         </label>
         <label className="flex items-center gap-2 text-xs text-fg bg-elevated border border-line rounded-lg px-3 py-2 cursor-pointer">
           <input type="checkbox" checked={agSplitPages} onChange={(e) => setAgSplitPages(e.target.checked)} className="accent-amber-500" />
-          <span>Keep photos strictly on Page 1 or Page 2 <span className="text-dim">(never cross the center crease)</span></span>
+          <span><strong>Strict Page 1 | Page 2:</strong> keep photos off the center crease <span className="text-dim">(overrides Smart Full-Spread on photo bounds)</span></span>
         </label>
         <div className="bg-elevated border border-line rounded-lg p-3 text-xs text-muted">
           <strong className="text-fg">Protection:</strong> Locked spreads ({project.spreads.filter((s) => s.isLocked).length}), locked chapters ({project.chapters.filter((c) => c.isLocked).length}), and blank spacers are never modified. Reversible in a single Undo.

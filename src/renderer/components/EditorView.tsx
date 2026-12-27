@@ -143,7 +143,7 @@ export function EditorView() {
             Chapters ({project.chapters.length})
           </button>
           <button onClick={() => setLeftTab('photos')} className={`flex-1 py-2.5 text-xs font-medium border-b-2 cursor-pointer ${leftTab === 'photos' ? 'border-accent text-fg' : 'border-transparent text-muted'}`}>
-            Photos ({unusedCount})
+            Unused ({unusedCount})
           </button>
         </div>
 
@@ -512,21 +512,43 @@ export function EditorView() {
                 </div>
               </div>
 
-              {variant.layoutScore && (
-                <div className="bg-elevated border border-line rounded-lg p-2.5 flex flex-col gap-1.5">
+              {liveQuality && (
+                <div className={`border rounded-lg p-2.5 flex flex-col gap-1.5 ${
+                  liveQuality.status === 'invalid' ? 'bg-red-950/25 border-red-500/45' : liveQuality.status === 'warning' ? 'bg-amber-950/20 border-amber-500/40' : 'bg-elevated border-line'
+                }`}>
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase tracking-wider text-dim font-semibold">Composition Score</span>
-                    <strong className="mono text-emerald-400">{variant.layoutScore.total} / 100</strong>
+                    <span className="text-[10px] uppercase tracking-wider text-dim font-semibold">Spread Quality</span>
+                    <strong className={`mono ${
+                      liveQuality.status === 'invalid' ? 'text-red-400' : liveQuality.status === 'warning' ? 'text-amber-400' : 'text-emerald-400'
+                    }`}>
+                      {liveQuality.finalScore} / 100 · {liveQuality.status.toUpperCase()}
+                    </strong>
                   </div>
                   <div className="h-1.5 rounded-full bg-app overflow-hidden">
-                    <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${variant.layoutScore.total}%` }} />
+                    <div
+                      className={`h-full rounded-full ${
+                        liveQuality.status === 'invalid' ? 'bg-red-500' : liveQuality.status === 'warning' ? 'bg-amber-500' : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${Math.min(100, liveQuality.finalScore)}%` }}
+                    />
                   </div>
                   <div className="grid grid-cols-2 text-[10px] text-dim mono gap-0.5 pt-0.5">
-                    <span>Fill: {variant.layoutScore.fill}</span>
-                    <span>Balance: {variant.layoutScore.balance}</span>
-                    <span>Hero: {variant.layoutScore.prominence}</span>
-                    <span>Gutter: {variant.layoutScore.gutter}</span>
+                    <span>Left: {liveQuality.leftPageCoveragePct}%</span>
+                    <span>Right: {liveQuality.rightPageCoveragePct}%</span>
+                    <span>Comp: {liveQuality.components.composition}</span>
+                    <span>Face: Unverified</span>
                   </div>
+                  {liveQuality.issues.filter((i) => i.severity === 'critical').map((iss, idx) => (
+                    <div key={idx} className="text-[10px] text-red-300 leading-tight">• {iss.message}</div>
+                  ))}
+                  {liveQuality.status !== 'valid' && (
+                    <button
+                      onClick={() => store.setAlbumHealthOpen(true)}
+                      className="mt-0.5 w-full py-1 rounded bg-app border border-line hover:border-accent text-[10px] font-medium cursor-pointer"
+                    >
+                      Review &amp; Fix Issues
+                    </button>
+                  )}
                 </div>
               )}
             </>

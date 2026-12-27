@@ -33,6 +33,7 @@ import {
 import { buildReadyMadeDemoSpreads } from '../src/shared/demoSpreadBuilder';
 import { CHAPTER_COLORS, SPREAD_PRESETS, makeId, mmToPx, parseSpreadRange } from '../src/shared/units';
 import { getPlacedPhotoIds, resolveVariantElements } from '../src/shared/layoutEngine';
+import { analyzeSpreadQuality } from '../src/shared/layoutQuality';
 import { parseCustomPresetsJson } from '../src/shared/layoutPresets';
 import { sanitizeSvgMarkup } from '../src/shared/decorations';
 import type {
@@ -417,24 +418,51 @@ function registerIpc(): void {
   ipcMain.handle('project:rename', (_e, projectId: string, name: string) => {
     const db = getDb(projectId);
     const st = db.getFullState();
-    st.config.name = name.trim() || st.config.name;
+    const cleanName = name.trim() || st.config.name;
+    st.config.name = cleanName;
     db.saveMutableState(st.config, st.chapters, st.spreads);
+    const reg = readRegistry().map((entry) =>
+      entry.id === projectId ? { ...entry, name: cleanName, updatedAt: new Date().toISOString() } : entry
+    );
+    writeRegistry(reg);
   });
 
   ipcMain.handle('project:duplicate', (_e, projectId: string) => {
-    const src = readRegistry().find((e) => e.id === projectId);
+    const reg = readRegistry();
+    const src = reg.find((e) => e.id === projectId);
     if (!src) throw new Error('Source project missing');
+
+    // Checkpoint source DB cleanly before duplicating so WAL frames are never torn/lost
+    const srcDb = getDb(projectId);
+    try {
+      srcDb.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // Safe fallback
+    }
+
     const newId = makeId('proj');
-    const destPath = path.join(projectsRoot(), `Copy_${newId.slice(-5)}.albumproj`);
-    fs.cpSync(src.folderPath, destPath, { recursive: true });
-    const db = new ProjectDatabase(destPath, newId);
-    db.db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('project_id', ?)`).run(newId);
+    const destPath = path.join(projectsRoot(), `Copy_${newId.slice(-8)}.albumproj`);
+    fs.mkdirSync(destPath, { recursive: true });
+
+    // Copy cache/assets cleanly, and create a fresh consistent SQLite file via VACUUM INTO
+    const srcCache = path.join(src.folderPath, 'cache');
+    if (fs.existsSync(srcCache)) fs.cpSync(srcCache, path.join(destPath, 'cache'), { recursive: true });
+    const srcAssets = path.join(src.folderPath, 'assets');
+    if (fs.existsSync(srcAssets)) fs.cpSync(srcAssets, path.join(destPath, 'assets'), { recursive: true });
+    const srcDemo = path.join(src.folderPath, 'demo-originals');
+    if (fs.existsSync(srcDemo)) fs.cpSync(srcDemo, path.join(destPath, 'demo-originals'), { recursive: true });
+
+    const destSql = path.join(destPath, 'project.sqlite');
+    srcDb.db.exec(`VACUUM INTO '${destSql.replace(/'/g, "''")}'`);
+
+    // Force unique project_id BEFORE writing manifest or caching DB instance
+    const db = new ProjectDatabase(destPath, newId, true);
     const st = db.getFullState();
     st.config.name = `${st.config.name} (Copy)`;
     db.saveMutableState(st.config, st.chapters, st.spreads);
     openDbs.set(newId, db);
-    const entry = { id: newId, folderPath: destPath, name: st.config.name, updatedAt: new Date().toISOString() };
-    const reg = readRegistry();
+
+    const entry = { id: newId, folderPath: destPath, name: st.config.name, updatedAt: new Date().toISOString(), isDemo: false };
     reg.unshift(entry);
     writeRegistry(reg);
     return summarize(entry)!;
@@ -571,28 +599,39 @@ function registerIpc(): void {
     const photosById = new Map(st.photos.map((p) => [p.id, p]));
     const tw = st.config.trimWidthMm;
     const th = st.config.trimHeightMm;
-    const gx = tw / 2;
-    const gw = st.config.gutterWidthMm;
     const safe = st.config.safeMarginMm;
+
+    const globalCounts = new Map<string, number>();
+    for (const sp of st.spreads) {
+      const vv = sp.variants[sp.activeVariant] || sp.variants[0];
+      if (vv) for (const id of getPlacedPhotoIds(vv)) globalCounts.set(id, (globalCounts.get(id) || 0) + 1);
+    }
 
     if (!indices.length) blockers.push('No spreads match the selected page range.');
     for (const idx of indices) {
       const sp = st.spreads[idx];
       const v = sp.variants[sp.activeVariant] || sp.variants[0];
+      // Canonical validator — guarantees Export Preflight matches Editor, Style panel & Review modal 100%!
+      const rep = analyzeSpreadQuality(sp, v, st.config, photosById, { globalPlacedCounts: globalCounts });
+      for (const iss of rep.issues) {
+        if (iss.code === 'face_safety_unverified') continue;
+        if (iss.severity === 'critical') {
+          if (iss.code === 'missing_photo' || iss.code === 'invalid_geometry') {
+            blockers.push(`Spread #${idx + 1}: ${iss.message}`);
+          } else {
+            warnings.push(`Spread #${idx + 1} [CRITICAL]: ${iss.message}`);
+          }
+        } else if (iss.severity === 'warning') {
+          warnings.push(`Spread #${idx + 1}: ${iss.message}`);
+        }
+      }
+
       const resolved = resolveVariantElements(st.config, v);
       for (const el of resolved.photos) {
-        if (!el.photoId) {
-          warnings.push(`Spread #${idx + 1}: Contains an empty placeholder frame.`);
-          continue;
-        }
+        if (!el.photoId) continue;
         const p = photosById.get(el.photoId);
-        if (!p) { blockers.push(`Spread #${idx + 1}: Missing photo reference.`); continue; }
-        if (!fs.existsSync(p.originalPath)) blockers.push(`Spread #${idx + 1}: Original missing on disk — ${p.filename}`);
-        const effDpi = p.widthPx / (el.w / 25.4);
-        if (effDpi < 150) warnings.push(`Spread #${idx + 1}: "${p.filename}" very low res (${Math.round(effDpi)} DPI).`);
-        else if (effDpi < 200) warnings.push(`Spread #${idx + 1}: "${p.filename}" below 200 DPI (${Math.round(effDpi)} DPI).`);
-        if (!v.sheetSplit && el.x < gx + gw / 2 && el.x + el.w > gx - gw / 2 && el.w < tw * 0.5) {
-          warnings.push(`Spread #${idx + 1}: "${p.filename}" crosses center gutter crease.`);
+        if (p && !fs.existsSync(p.originalPath)) {
+          blockers.push(`Spread #${idx + 1}: Original missing on disk — ${p.filename}`);
         }
       }
       for (const txt of resolved.texts) {
@@ -601,9 +640,8 @@ function registerIpc(): void {
         }
       }
     }
-    const placed = new Set<string>();
-    for (const sp of st.spreads) for (const id of getPlacedPhotoIds(sp.variants[sp.activeVariant] || sp.variants[0])) placed.add(id);
-    const unplacedFavs = st.photos.filter((p) => p.status === 'favorite' && !placed.has(p.id)).length;
+
+    const unplacedFavs = st.photos.filter((p) => p.status === 'favorite' && !globalCounts.has(p.id)).length;
     if (unplacedFavs > 0) warnings.push(`${unplacedFavs} favorite photo(s) are not placed on any spread.`);
 
     const pixelWidth = mmToPx(tw + (st.config.bleedMm || 0) * 2, dpi);
@@ -1212,18 +1250,21 @@ function registerIpc(): void {
     const srcEntry = reg.find((e) => e.id === projectId);
     if (!srcEntry) throw new Error('Project not found');
     const srcDb = getDb(projectId);
-    srcDb.writeManifest();
+    try { srcDb.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch { /* ignore */ }
     const newId = makeId('proj');
     const cleanTitle = srcEntry.name.replace(/\s*\(Demo\)$/i, '').trim() || 'My Album';
-    const destFolder = path.join(projectsRoot(), `${cleanTitle.replace(/[^a-z0-9_-]+/gi, '_').slice(0, 40)}_${newId.slice(-5)}.albumproj`);
-    fs.cpSync(srcEntry.folderPath, destFolder, { recursive: true });
-    const destDb = new ProjectDatabase(destFolder, newId);
+    const destFolder = path.join(projectsRoot(), `${cleanTitle.replace(/[^a-z0-9_-]+/gi, '_').slice(0, 40)}_${newId.slice(-8)}.albumproj`);
+    fs.mkdirSync(destFolder, { recursive: true });
+    for (const sub of ['cache', 'assets', 'demo-originals']) {
+      const sp = path.join(srcEntry.folderPath, sub);
+      if (fs.existsSync(sp)) fs.cpSync(sp, path.join(destFolder, sub), { recursive: true });
+    }
+    srcDb.db.exec(`VACUUM INTO '${path.join(destFolder, 'project.sqlite').replace(/'/g, "''")}'`);
+    const destDb = new ProjectDatabase(destFolder, newId, true);
     const cfg = destDb.getConfig();
     cfg.name = cleanTitle;
     const st = destDb.getFullState();
     destDb.saveMutableState(cfg, st.chapters, st.spreads);
-    destDb.db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('project_id', ?)`).run(newId);
-    destDb.writeManifest();
     openDbs.set(newId, destDb);
     reg.unshift({ id: newId, folderPath: destFolder, name: cleanTitle, updatedAt: new Date().toISOString(), isDemo: false });
     writeRegistry(reg);

@@ -243,22 +243,57 @@ interface AlbumStoreState {
   exportPortableBackup: () => Promise<void>;
 }
 
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
+// Per-project bound debounced saves — switching or deleting project A can never overwrite or lose project B's pending writes
+const pendingSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingSaveSnapshots = new Map<string, { id: string; config: ProjectState['config']; chapters: ProjectState['chapters']; spreads: ProjectState['spreads'] }>();
+
+function flushPersistForProject(projectId: string | null | undefined): void {
+  if (!projectId) return;
+  const timer = pendingSaveTimers.get(projectId);
+  if (timer) {
+    clearTimeout(timer);
+    pendingSaveTimers.delete(projectId);
+  }
+  const snap = pendingSaveSnapshots.get(projectId);
+  if (snap) {
+    pendingSaveSnapshots.delete(projectId);
+    window.albumApi.saveState(snap.id, snap.config, snap.chapters, snap.spreads).catch((err) => {
+      console.error('Flush persist failed for', projectId, err);
+    });
+  }
+}
+
+function cancelPersistForProject(projectId: string): void {
+  const timer = pendingSaveTimers.get(projectId);
+  if (timer) {
+    clearTimeout(timer);
+    pendingSaveTimers.delete(projectId);
+  }
+  pendingSaveSnapshots.delete(projectId);
+}
 
 function schedulePersist(project: ProjectState | null): void {
   if (!project) return;
-  if (saveTimer) clearTimeout(saveTimer);
+  const pid = project.id;
+  const prev = pendingSaveTimers.get(pid);
+  if (prev) clearTimeout(prev);
   const snapshot = {
-    id: project.id,
-    config: project.config,
-    chapters: project.chapters,
-    spreads: project.spreads,
+    id: pid,
+    config: JSON.parse(JSON.stringify(project.config)),
+    chapters: JSON.parse(JSON.stringify(project.chapters)),
+    spreads: JSON.parse(JSON.stringify(project.spreads)),
   };
-  saveTimer = setTimeout(() => {
-    window.albumApi.saveState(snapshot.id, snapshot.config, snapshot.chapters, snapshot.spreads).catch((err) => {
-      console.error('Persist failed:', err);
-    });
-  }, 160);
+  pendingSaveSnapshots.set(pid, snapshot);
+  pendingSaveTimers.set(
+    pid,
+    setTimeout(() => {
+      pendingSaveTimers.delete(pid);
+      pendingSaveSnapshots.delete(pid);
+      window.albumApi.saveState(snapshot.id, snapshot.config, snapshot.chapters, snapshot.spreads).catch((err) => {
+        console.error('Persist failed:', pid, err);
+      });
+    }, 160)
+  );
 }
 
 function makeVariant(cfg: ProjectState['config'], index = 0): SpreadVariant {
@@ -512,6 +547,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   openProject: async (id) => {
+    flushPersistForProject(get().project?.id);
     const proj = await window.albumApi.openProject(id);
     set({
       project: proj,
@@ -525,20 +561,14 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   closeProject: () => {
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-    }
+    flushPersistForProject(get().project?.id);
     set({ project: null, view: 'dashboard', activeSpreadId: null, selectedElId: null, selectedPhotoId: null });
     get().loadProjects();
   },
 
   deleteProject: async (id) => {
     try {
-      if (saveTimer && get().project?.id === id) {
-        clearTimeout(saveTimer);
-        saveTimer = null;
-      }
+      cancelPersistForProject(id);
       await window.albumApi.deleteProject(id);
       if (get().project?.id === id) {
         set({ project: null, view: 'dashboard', activeSpreadId: null });
@@ -694,9 +724,16 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     const entry = stack[stack.length - 1];
     const data = JSON.parse(entry.before);
     const restored: ProjectState = { ...cur, config: data.config, chapters: data.chapters, spreads: data.spreads };
+    const curActive = get().activeSpreadId;
+    const keepSpreadId =
+      curActive && restored.spreads.some((sp) => sp.id === curActive)
+        ? curActive
+        : data.activeSpreadId && restored.spreads.some((sp) => sp.id === data.activeSpreadId)
+        ? data.activeSpreadId
+        : restored.spreads[0]?.id ?? null;
     set((s) => ({
       project: restored,
-      activeSpreadId: data.activeSpreadId,
+      activeSpreadId: keepSpreadId,
       undoStack: s.undoStack.slice(0, -1),
       redoStack: [...s.redoStack, entry],
     }));
@@ -711,9 +748,16 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     const entry = stack[stack.length - 1];
     const data = JSON.parse(entry.after);
     const restored: ProjectState = { ...cur, config: data.config, chapters: data.chapters, spreads: data.spreads };
+    const curActive = get().activeSpreadId;
+    const keepSpreadId =
+      curActive && restored.spreads.some((sp) => sp.id === curActive)
+        ? curActive
+        : data.activeSpreadId && restored.spreads.some((sp) => sp.id === data.activeSpreadId)
+        ? data.activeSpreadId
+        : restored.spreads[0]?.id ?? null;
     set((s) => ({
       project: restored,
-      activeSpreadId: data.activeSpreadId,
+      activeSpreadId: keepSpreadId,
       redoStack: s.redoStack.slice(0, -1),
       undoStack: [...s.undoStack, entry],
     }));
@@ -1665,16 +1709,20 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       const v = getActiveVariant(t)!;
       const tw = draft.config.trimWidthMm;
       const th = draft.config.trimHeightMm;
+      const halfW = tw / 2;
+      const safeM = Math.max(10, draft.config.safeMarginMm || 12);
       const isLine = shapeType === 'line' || shapeType === 'divider';
-      const w = isLine ? tw * 0.35 : th * 0.35;
-      const h = isLine ? 6 : th * 0.35;
+      const maxPageW = Math.max(20, halfW - safeM * 2);
+      const w = isLine ? Math.min(maxPageW, tw * 0.32) : Math.min(maxPageW, th * 0.32);
+      const h = isLine ? 6 : Math.min(th * 0.32, w);
+      // Place strictly on Page 1 lower-safe zone (never across the center crease!)
       const el: ShapeElement = {
         id: makeId('sh'),
         kind: 'shape',
         shapeType,
         name: `Shape (${shapeType})`,
-        x: Number(((tw - w) / 2).toFixed(2)),
-        y: Number(((th - h) / 2).toFixed(2)),
+        x: Number(safeM.toFixed(2)),
+        y: Number(Math.max(safeM, th - h - safeM).toFixed(2)),
         w: Number(w.toFixed(2)),
         h: Number(h.toFixed(2)),
         rotation: 0,
@@ -1702,8 +1750,11 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       const v = getActiveVariant(t)!;
       const tw = draft.config.trimWidthMm;
       const th = draft.config.trimHeightMm;
-      const h = th * 0.24;
-      const w = Math.min(tw * 0.6, h * asset.aspect);
+      const halfW = tw / 2;
+      const safeM = Math.max(10, draft.config.safeMarginMm || 12);
+      const h = th * 0.22;
+      const w = Math.min(halfW - safeM * 2, h * asset.aspect);
+      // Place strictly on Page 1 top-safe zone (avoids center crease & central subjects)
       const el: DecorationElement = {
         id: makeId('deco'),
         kind: 'decoration',
@@ -1711,8 +1762,8 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         assetId: asset.id,
         svgMarkup: asset.svgMarkup,
         tint: asset.defaultTint,
-        x: Number(((tw - w) / 2).toFixed(2)),
-        y: Number(((th - h) / 2).toFixed(2)),
+        x: Number(safeM.toFixed(2)),
+        y: Number(safeM.toFixed(2)),
         w: Number(w.toFixed(2)),
         h: Number(h.toFixed(2)),
         rotation: 0,
@@ -2127,15 +2178,20 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       const v = getActiveVariant(t)!;
       const tw = draft.config.trimWidthMm;
       const th = draft.config.trimHeightMm;
+      const halfW = tw / 2;
+      const safeM = Math.max(10, draft.config.safeMarginMm || 12);
+      const w = Math.max(40, halfW - safeM * 2);
+      const h = Math.max(24, preset.fontSizeMm * 2.4);
+      // Place strictly inside Page 1 bottom safe zone (never across the center crease!)
       const el: TextElement = {
         id: makeId('txt'),
         kind: 'text',
         name: preset.label,
         text: preset.text,
-        x: Number((tw * 0.2).toFixed(2)),
-        y: Number((th * 0.4).toFixed(2)),
-        w: Number((tw * 0.6).toFixed(2)),
-        h: Number(Math.max(24, preset.fontSizeMm * 2.4).toFixed(2)),
+        x: Number(safeM.toFixed(2)),
+        y: Number(Math.max(safeM, th - h - safeM).toFixed(2)),
+        w: Number(w.toFixed(2)),
+        h: Number(h.toFixed(2)),
         fontFamily: preset.fontFamily,
         fontSizeMm: preset.fontSizeMm,
         fontWeight: preset.fontWeight,

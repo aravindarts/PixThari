@@ -195,10 +195,10 @@ export function spreadDigest(sp: SpreadRecord): string {
 export class ProjectDatabase {
   public readonly db: DatabaseSync;
   public readonly folderPath: string;
-  public readonly projectId: string;
+  public projectId: string;
   public readonly recoveredFromCrash: boolean;
 
-  constructor(folderPath: string, projectId?: string) {
+  constructor(folderPath: string, projectId?: string, forceProjectId = false) {
     this.folderPath = folderPath;
     fs.mkdirSync(path.join(folderPath, 'cache', 'thumbs'), { recursive: true });
     fs.mkdirSync(path.join(folderPath, 'cache', 'previews'), { recursive: true });
@@ -223,7 +223,10 @@ export class ProjectDatabase {
     this.recoveredFromCrash = prevSession?.value === '1';
 
     const existingId = this.db.prepare(`SELECT value FROM meta WHERE key = 'project_id'`).get() as { value: string } | undefined;
-    if (existingId) {
+    if (forceProjectId && projectId) {
+      this.projectId = projectId;
+      this.db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('project_id', ?)`).run(this.projectId);
+    } else if (existingId) {
       this.projectId = existingId.value;
     } else {
       this.projectId = projectId || makeId('proj');

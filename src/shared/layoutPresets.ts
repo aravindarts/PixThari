@@ -98,24 +98,32 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
   { ...make('1-pano-band', 'Cinema Panorama', 'panoramic', [f(0, 0.16, 1, 0.68)], WIDE), allowGutterCross: true },
   make('1-tall-editorial', 'Editorial Portrait', 'editorial', [f(0.32, 0, 0.36, 1)], ['square', 'portrait']),
 
-  // ─── 2 Photos (8) ─────────────────────────────────────────────────────────
+  // ─── 2 Photos (10) ────────────────────────────────────────────────────────
   make('2-split-50', 'Balanced Side by Side', 'symmetrical', [f(0, 0, 0.5, 1), f(0.5, 0, 0.5, 1)]),
+  make('2-dual-safe', 'Dual Page Safe Pair', 'symmetrical', [f(0, 0, 0.48, 1), f(0.52, 0, 0.48, 1)], WIDE),
   make('2-stack-50', 'Horizontal Stack', 'panoramic', [f(0, 0, 1, 0.5), f(0, 0.5, 1, 0.5)]),
-  make('2-hero-left-65', 'Hero Left 65 / 35', 'hero', [f(0, 0, 0.65, 1), f(0.65, 0, 0.35, 1)]),
-  make('2-hero-right-35', 'Hero Right 35 / 65', 'hero', [f(0, 0, 0.35, 1), f(0.35, 0, 0.65, 1)]),
+  make('2-hero-left-65', 'Hero Left 65 / 35', 'hero', [f(0, 0, 0.65, 1), f(0.65, 0, 0.35, 1)], ['square', 'portrait']),
+  make('2-hero-right-35', 'Hero Right 35 / 65', 'hero', [f(0, 0, 0.35, 1), f(0.35, 0, 0.65, 1)], ['square', 'portrait']),
   make('2-offset-diptych', 'Offset Diptych', 'editorial', [f(0, 0, 0.48, 0.82), f(0.52, 0.18, 0.48, 0.82)]),
-  make('2-wide-narrow', 'Feature + Detail', 'asymmetrical', [f(0, 0, 0.72, 1), f(0.72, 0.15, 0.28, 0.7)]),
+  make('2-wide-narrow', 'Feature + Detail', 'asymmetrical', [f(0, 0, 0.72, 1), f(0.72, 0.15, 0.28, 0.7)], ['square', 'portrait']),
   make('2-centered-pair', 'Centered Editorial Pair', 'editorial', [f(0.1, 0.1, 0.38, 0.8), f(0.52, 0.1, 0.38, 0.8)]),
   make('2-top-wide', 'Wide Above + Banner', 'panoramic', [f(0, 0, 1, 0.68), f(0, 0.68, 1, 0.32)]),
+  make('2-editorial-frame', 'Dual Framed Pair', 'symmetrical', [f(0.04, 0.08, 0.42, 0.84), f(0.54, 0.08, 0.42, 0.84)]),
 
-  // ─── 3 Photos (8) ─────────────────────────────────────────────────────────
-  make('3-hero-left', 'Hero Left + Stack', 'hero', sideHero('left', 0.6, 1, 2)),
-  make('3-hero-right', 'Hero Right + Stack', 'hero', sideHero('right', 0.6, 1, 2)),
+  // ─── 3 Photos (12 — includes 4 strict gutter-safe compositions!) ─────────
+  make('3-page-split-1-2', 'Left Hero + Right Pair (Safe)', 'hero', [f(0, 0, 0.48, 1), f(0.52, 0, 0.48, 0.5), f(0.52, 0.5, 0.48, 0.5)], WIDE),
+  make('3-page-split-2-1', 'Left Pair + Right Hero (Safe)', 'hero', [f(0, 0, 0.48, 0.5), f(0, 0.5, 0.48, 0.5), f(0.52, 0, 0.48, 1)], WIDE),
+  make('3-page-split-1-2-cols', 'Left Hero + Right Cols (Safe)', 'editorial', [f(0, 0, 0.48, 1), f(0.52, 0, 0.24, 1), f(0.76, 0, 0.24, 1)], WIDE),
+  make('3-page-split-2-1-cols', 'Left Cols + Right Hero (Safe)', 'editorial', [f(0, 0, 0.24, 1), f(0.24, 0, 0.24, 1), f(0.52, 0, 0.48, 1)], WIDE),
+  make('3-page-asym-safe', 'Asymmetric Safe Trio', 'asymmetrical', [f(0.03, 0.07, 0.43, 0.86), f(0.52, 0, 0.26, 1), f(0.78, 0.14, 0.22, 0.72)], WIDE),
+  make('3-page-asym-safe-right', 'Asymmetric Safe Trio (R)', 'asymmetrical', [f(0, 0.14, 0.22, 0.72), f(0.22, 0, 0.26, 1), f(0.54, 0.07, 0.43, 0.86)], WIDE),
+  make('3-hero-left', 'Hero Left + Stack', 'hero', sideHero('left', 0.6, 1, 2), ['square', 'portrait']),
+  make('3-hero-right', 'Hero Right + Stack', 'hero', sideHero('right', 0.6, 1, 2), ['square', 'portrait']),
   make('3-triptych', 'Classic Triptych', 'symmetrical', grid(3, 1)),
   make('3-top-hero', 'Top Hero + Pair', 'editorial', rowBands([{ cols: 1, weight: 1.55 }, { cols: 2, weight: 1 }])),
   make('3-bottom-hero', 'Pair + Bottom Hero', 'editorial', rowBands([{ cols: 2, weight: 1 }, { cols: 1, weight: 1.55 }])),
   make('3-center-anchor', 'Center Anchor', 'symmetrical', [f(0, 0, 0.26, 1), f(0.26, 0, 0.48, 1), f(0.74, 0, 0.26, 1)]),
-  make('3-asym-story', 'Asymmetric Story', 'asymmetrical', [f(0, 0, 0.55, 1), f(0.55, 0, 0.45, 0.38), f(0.55, 0.38, 0.45, 0.62)]),
+  make('3-asym-story', 'Asymmetric Story', 'asymmetrical', [f(0, 0, 0.55, 1), f(0.55, 0, 0.45, 0.38), f(0.55, 0.38, 0.45, 0.62)], ['square', 'portrait']),
   make('3-three-bands', 'Panoramic 3-Bands', 'panoramic', grid(1, 3)),
 
   // ─── 4 Photos (8) ─────────────────────────────────────────────────────────
@@ -144,8 +152,16 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
   make('4-split-mosaic', 'Editorial L-Mosaic', 'mosaic', [f(0, 0, 0.42, 0.6), f(0.42, 0, 0.58, 0.6), f(0, 0.6, 0.58, 0.4), f(0.58, 0.6, 0.42, 0.4)]),
   make('4-asym-pairs', 'Staggered Split', 'asymmetrical', [f(0, 0, 0.3, 1), f(0.3, 0, 0.4, 0.5), f(0.3, 0.5, 0.4, 0.5), f(0.7, 0, 0.3, 1)]),
 
-  // ─── 5 Photos (7) ─────────────────────────────────────────────────────────
-  make('5-hero-left-2x2', 'Hero Left + 2×2 Grid', 'hero', sideHero('left', 0.52, 2, 2)),
+  // ─── 5 Photos (9 — includes 2 strict gutter-safe compositions!) ──────────
+  make('5-page-split-2-3', 'Page Split 2 + 3 (Safe)', 'hero', [
+    f(0, 0, 0.24, 1), f(0.24, 0, 0.24, 1),
+    f(0.52, 0, 0.24, 1), f(0.76, 0, 0.24, 0.5), f(0.76, 0.5, 0.24, 0.5),
+  ], WIDE),
+  make('5-page-split-3-2', 'Page Split 3 + 2 (Safe)', 'editorial', [
+    f(0, 0, 0.24, 0.5), f(0, 0.5, 0.24, 0.5), f(0.24, 0, 0.24, 1),
+    f(0.52, 0, 0.24, 1), f(0.76, 0, 0.24, 1),
+  ], WIDE),
+  make('5-hero-left-2x2', 'Hero Left + 2×2 Grid', 'hero', sideHero('left', 0.52, 2, 2), ['square', 'portrait']),
   make('5-hero-right-2x2', 'Hero Right + 2×2 Grid', 'hero', sideHero('right', 0.52, 2, 2)),
   make('5-2-top-3-bot', '2 Top + 3 Bottom', 'symmetrical', rowBands([{ cols: 2, weight: 1.15 }, { cols: 3, weight: 1 }])),
   make('5-3-top-2-bot', '3 Top + 2 Bottom', 'symmetrical', rowBands([{ cols: 3, weight: 1 }, { cols: 2, weight: 1.15 }])),
@@ -160,9 +176,9 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
   // ─── 6 Photos (7) ─────────────────────────────────────────────────────────
   make('6-grid-3x2', 'Classic 3×2 Grid', 'symmetrical', grid(3, 2)),
   make('6-grid-2x3', 'Tall 2×3 Grid', 'symmetrical', grid(2, 3)),
-  make('6-dual-triptych', 'Page Split 3 + 3', 'editorial', [
-    f(0, 0, 0.25, 1), f(0.25, 0, 0.25, 0.5), f(0.25, 0.5, 0.25, 0.5),
-    f(0.5, 0, 0.25, 0.5), f(0.5, 0.5, 0.25, 0.5), f(0.75, 0, 0.25, 1),
+  make('6-dual-triptych', 'Page Split 3 + 3 (Safe)', 'editorial', [
+    f(0, 0, 0.24, 1), f(0.24, 0, 0.24, 0.5), f(0.24, 0.5, 0.24, 0.5),
+    f(0.52, 0, 0.24, 0.5), f(0.52, 0.5, 0.24, 0.5), f(0.76, 0, 0.24, 1),
   ]),
   make('6-hero-left-5', 'Hero Left + 5 Mosaic', 'hero', [
     f(0, 0, 0.5, 1),

@@ -570,7 +570,6 @@ export function SpreadCanvas({
               : undefined;
             const fitRect = rawImg && fitMode === 'fit' ? computeFitRect(rawImg, innerW, innerH) : null;
             const hasShadow = Boolean(el.shadow?.enabled);
-            const hasCustomClip = (el.mask && el.mask !== 'none' && el.mask !== 'soft-edge') || el.effect === 'torn-paper';
 
             return (
               <Group
@@ -675,51 +674,76 @@ export function SpreadCanvas({
                     )}
                   </>
                 ) : imgSrc && rawImg ? (
-                  <Group
-                    clipFunc={
-                      hasCustomClip
-                        ? (ctx) => applyMaskCanvasClip(ctx as unknown as CanvasRenderingContext2D, el.mask, el.effect, w, h, (el.cornerRadiusMm || 0) * scale, el.id)
-                        : undefined
-                    }
-                  >
-                    {/* Border / Polaroid mat backing */}
-                    {(borderPx > 0 || polaroidBottom > 0) && (
-                      <KonvaRect
-                        width={w}
-                        height={h}
-                        fill={el.borderColor || '#FFFFFF'}
-                        cornerRadius={(el.cornerRadiusMm || 0) * scale}
-                      />
-                    )}
-                    <KonvaImage
-                      image={imgSrc}
-                      x={innerX + (fitRect ? fitRect.x : 0) + (el.flipX ? (fitRect ? fitRect.w : innerW) : 0)}
-                      y={innerY + (fitRect ? fitRect.y : 0) + (el.flipY ? (fitRect ? fitRect.h : innerH) : 0)}
-                      width={fitRect ? fitRect.w : innerW}
-                      height={fitRect ? fitRect.h : innerH}
-                      scaleX={el.flipX ? -1 : 1}
-                      scaleY={el.flipY ? -1 : 1}
-                      crop={coverCrop}
-                      cornerRadius={hasCustomClip ? 0 : (el.cornerRadiusMm || 0) * scale}
-                    />
-                    {/* Soft-edge vignette fade overlay */}
-                    {el.mask === 'soft-edge' && (
-                      <KonvaRect
-                        width={w}
-                        height={h}
-                        fillRadialGradientStartPoint={{ x: w / 2, y: h / 2 }}
-                        fillRadialGradientStartRadius={Math.min(w, h) * 0.24}
-                        fillRadialGradientEndPoint={{ x: w / 2, y: h / 2 }}
-                        fillRadialGradientEndRadius={Math.hypot(w, h) * 0.52}
-                        fillRadialGradientColorStops={[0, 'rgba(255,255,255,0)', 0.72, 'rgba(255,255,255,0.2)', 1, bgBase]}
-                        listening={false}
-                      />
-                    )}
-                    {/* Effect overlay (photo corners, film strip sprockets, hanging brass pin) */}
-                    {el.effect && el.effect !== 'none' && (
-                      <EffectOverlayNode effect={el.effect} w={w} h={h} />
-                    )}
-                  </Group>
+                  (() => {
+                    const hasMat =
+                      borderPx > 0 ||
+                      polaroidBottom > 0 ||
+                      el.effect === 'polaroid' ||
+                      el.effect === 'vintage' ||
+                      el.effect === 'photo-corners' ||
+                      el.effect === 'double-frame' ||
+                      el.effect === 'fine-art-border' ||
+                      el.effect === 'editorial-frame';
+                    const hasApertureClip = Boolean(el.mask && el.mask !== 'none' && el.mask !== 'soft-edge');
+                    return (
+                      <Group
+                        clipFunc={
+                          el.effect === 'torn-paper' || (!hasMat && hasApertureClip)
+                            ? (ctx) => applyMaskCanvasClip(ctx as unknown as CanvasRenderingContext2D, hasMat ? 'none' : el.mask, el.effect, w, h, (el.cornerRadiusMm || 0) * scale, el.id)
+                            : undefined
+                        }
+                      >
+                        {/* Outer rectangular mat / border stays intact when a mask is applied! */}
+                        {(borderPx > 0 || polaroidBottom > 0) && (
+                          <KonvaRect
+                            width={w}
+                            height={h}
+                            fill={el.borderColor || '#FFFFFF'}
+                            cornerRadius={(el.cornerRadiusMm || 0) * scale}
+                          />
+                        )}
+                        {/* Inner photo aperture receives the shape mask cleanly */}
+                        <Group
+                          x={innerX}
+                          y={innerY}
+                          clipFunc={
+                            hasMat && hasApertureClip
+                              ? (ctx) => applyMaskCanvasClip(ctx as unknown as CanvasRenderingContext2D, el.mask, 'none', innerW, innerH, (el.cornerRadiusMm || 0) * scale, el.id)
+                              : undefined
+                          }
+                        >
+                          <KonvaImage
+                            image={imgSrc}
+                            x={(fitRect ? fitRect.x : 0) + (el.flipX ? (fitRect ? fitRect.w : innerW) : 0)}
+                            y={(fitRect ? fitRect.y : 0) + (el.flipY ? (fitRect ? fitRect.h : innerH) : 0)}
+                            width={fitRect ? fitRect.w : innerW}
+                            height={fitRect ? fitRect.h : innerH}
+                            scaleX={el.flipX ? -1 : 1}
+                            scaleY={el.flipY ? -1 : 1}
+                            crop={coverCrop}
+                            cornerRadius={hasApertureClip || el.effect === 'torn-paper' ? 0 : (el.cornerRadiusMm || 0) * scale}
+                          />
+                        </Group>
+                        {/* Soft-edge vignette fade overlay */}
+                        {el.mask === 'soft-edge' && (
+                          <KonvaRect
+                            width={w}
+                            height={h}
+                            fillRadialGradientStartPoint={{ x: w / 2, y: h / 2 }}
+                            fillRadialGradientStartRadius={Math.min(w, h) * 0.24}
+                            fillRadialGradientEndPoint={{ x: w / 2, y: h / 2 }}
+                            fillRadialGradientEndRadius={Math.hypot(w, h) * 0.52}
+                            fillRadialGradientColorStops={[0, 'rgba(255,255,255,0)', 0.72, 'rgba(255,255,255,0.2)', 1, bgBase]}
+                            listening={false}
+                          />
+                        )}
+                        {/* Effect overlay (photo corners, film strip sprockets, hanging brass pin, double frame rule) */}
+                        {el.effect && el.effect !== 'none' && (
+                          <EffectOverlayNode effect={el.effect} w={w} h={h} />
+                        )}
+                      </Group>
+                    );
+                  })()
                 ) : (
                   <KonvaRect width={w} height={h} fill="#e5e7eb" cornerRadius={(el.cornerRadiusMm || 0) * scale} />
                 )}

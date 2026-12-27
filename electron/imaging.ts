@@ -363,6 +363,21 @@ async function applyPhotoElementTransform(
     imgBuf = await pipe.ensureAlpha().png().toBuffer();
   }
 
+  // Aperture-first masking: when a frame/mat effect (e.g. Polaroid, Vintage, Photo Corners) is active,
+  // apply shape masks ONLY to the inner photo aperture so the rectangular outer mat stays intact!
+  const hasMatFrame = borderPx > 0 || polaroidExtraBottom > 0 || el.effect === 'polaroid' || el.effect === 'vintage' || el.effect === 'photo-corners' || el.effect === 'double-frame' || el.effect === 'fine-art-border' || el.effect === 'editorial-frame';
+  const hasShapeMask = Boolean(el.mask && el.mask !== 'none');
+
+  if (hasMatFrame && hasShapeMask) {
+    const innerMaskSvg = buildMaskSvgMarkup(el.mask, 'none', innerW, innerH, Math.round((el.cornerRadiusMm || 0) * pxPerMm), el.id);
+    if (innerMaskSvg) {
+      imgBuf = await sharp(imgBuf)
+        .composite([{ input: Buffer.from(innerMaskSvg), blend: 'dest-in' }])
+        .png()
+        .toBuffer();
+    }
+  }
+
   // Frame backing (for border / Polaroid wide bottom mat)
   let composed: Buffer;
   if (borderPx > 0 || polaroidExtraBottom > 0) {
@@ -381,7 +396,7 @@ async function applyPhotoElementTransform(
     composed = imgBuf;
   }
 
-  // Effect overlay (photo corners, film strip sprockets, hanging brass pin)
+  // Effect overlay (photo corners, film strip sprockets, hanging brass pin, double frame rule)
   const fxSvg = buildEffectOverlaySvg(el.effect, wPx, hPx);
   if (fxSvg) {
     composed = await sharp(composed)
@@ -390,20 +405,30 @@ async function applyPhotoElementTransform(
       .toBuffer();
   }
 
-  // Non-destructive vector mask / rounded corners / torn-paper edge
-  const maskSvg = buildMaskSvgMarkup(
-    el.mask,
-    el.effect,
-    wPx,
-    hPx,
-    Math.round((el.cornerRadiusMm || 0) * pxPerMm),
-    el.id
-  );
-  if (maskSvg) {
-    composed = await sharp(composed)
-      .composite([{ input: Buffer.from(maskSvg), blend: 'dest-in' }])
-      .png()
-      .toBuffer();
+  // Outer mask ONLY when there is NO mat frame, OR when torn-paper edge explicitly rips the outer print
+  if (!hasMatFrame || el.effect === 'torn-paper') {
+    const outerMaskSvg = buildMaskSvgMarkup(
+      hasMatFrame ? 'none' : el.mask,
+      el.effect,
+      wPx,
+      hPx,
+      Math.round((el.cornerRadiusMm || 0) * pxPerMm),
+      el.id
+    );
+    if (outerMaskSvg) {
+      composed = await sharp(composed)
+        .composite([{ input: Buffer.from(outerMaskSvg), blend: 'dest-in' }])
+        .png()
+        .toBuffer();
+    }
+  } else if ((el.cornerRadiusMm || 0) > 0.5) {
+    const matRoundSvg = buildMaskSvgMarkup('rounded', 'none', wPx, hPx, Math.round((el.cornerRadiusMm || 0) * pxPerMm), el.id);
+    if (matRoundSvg) {
+      composed = await sharp(composed)
+        .composite([{ input: Buffer.from(matRoundSvg), blend: 'dest-in' }])
+        .png()
+        .toBuffer();
+    }
   }
 
   // Element opacity
