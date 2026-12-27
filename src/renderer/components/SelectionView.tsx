@@ -26,6 +26,7 @@ export function SelectionView() {
   const [sortKey, setSortKey] = useState<'capturedAt' | 'mtimeMs' | 'rating' | 'filename' | 'blurScore' | 'aspectRatio'>('capturedAt');
   const [index, setIndex] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(120);
 
   const list = useMemo(() => {
     if (!project) return [];
@@ -203,8 +204,16 @@ export function SelectionView() {
           </div>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto bg-canvas p-4 grid grid-cols-[repeat(auto-fill,minmax(185px,1fr))] auto-rows-max gap-3">
-          {list.map((p, idx) => {
+        <div
+          className="flex-1 overflow-y-auto bg-canvas p-4 grid grid-cols-[repeat(auto-fill,minmax(185px,1fr))] auto-rows-max gap-3"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            if (el.scrollHeight - el.scrollTop - el.clientHeight < 420 && visibleCount < list.length) {
+              setVisibleCount((c) => Math.min(list.length, c + 120));
+            }
+          }}
+        >
+          {list.slice(0, visibleCount).map((p, idx) => {
             const ch = project.chapters.find((c) => c.id === p.chapterId);
             return (
               <div
@@ -237,6 +246,16 @@ export function SelectionView() {
               </div>
             );
           })}
+          {visibleCount < list.length && (
+            <div className="col-span-full py-4 text-center">
+              <button
+                onClick={() => setVisibleCount((c) => Math.min(list.length, c + 160))}
+                className="px-4 py-1.5 rounded-lg bg-elevated border border-line hover:border-accent text-xs cursor-pointer"
+              >
+                Showing {visibleCount} of {list.length} photos — Load More
+              </button>
+            </div>
+          )}
         </div>
       )}
 

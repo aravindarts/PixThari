@@ -25,6 +25,7 @@ import { BG_SWATCHES, TEXT_PRESETS, formatLength, mmToUnit, unitToMm } from '../
 import { computePresetFramesMm, getPresetById } from '../../shared/layoutPresets';
 import { getSpreadContentBoxes } from '../../shared/layoutEngine';
 import { BLEND_MODE_OPTIONS, DEFAULT_ADJUSTMENTS, DEFAULT_SHADOW, MASK_OPTIONS, PHOTO_EFFECT_PRESETS, mergeAdjustments } from '../../shared/photoEffects';
+import { FONT_OPTIONS } from '../../shared/typography';
 import { SpreadCanvas } from './SpreadCanvas';
 import { LayoutPresetsDropdown } from './LayoutPresetsDropdown';
 import { CreativeToolbar, type CreativeTab } from './CreativeToolbar';
@@ -61,7 +62,7 @@ export function EditorView() {
     addShapeElement, addDecorationElement, importCustomDecoration, duplicateElement,
     toggleElementVisible, toggleElementLock, renameElement, moveLayerZ,
     copyPhotoStyle, pastePhotoStyle, saveCurrentStyle, applySavedStyle, resetSelectedPhotoStyle,
-    checkMissingPhotos, relinkMissingFolder,
+    checkMissingPhotos, relinkMissingFolder, applyTheme, addTypographyPreset,
   } = store;
 
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -416,7 +417,8 @@ export function EditorView() {
           onAddDecoration={addDecorationElement}
           onImportDecoration={importCustomDecoration}
           onAddShape={addShapeElement}
-          onAddText={addTextBox}
+          onAddTextPreset={addTypographyPreset}
+          onApplyTheme={applyTheme}
           onApplySavedStyle={applySavedStyle}
           onCopyStyle={copyPhotoStyle}
           onPasteStyle={pastePhotoStyle}
@@ -548,6 +550,53 @@ export function EditorView() {
                       <input type="color" value={selText.color} onChange={(e) => updateElement(selText.id, { color: e.target.value })} className="absolute inset-0 opacity-0 cursor-pointer" />
                     </label>
                   </label>
+                </div>
+                <label className="text-[10px] text-dim uppercase">Font Family (Tamil / Latin)
+                  <select
+                    value={selText.fontFamily}
+                    onChange={(e) => updateElement(selText.id, { fontFamily: e.target.value })}
+                    className="mt-0.5 w-full bg-app border border-line rounded px-2 py-1 text-xs text-fg normal-case"
+                  >
+                    {FONT_OPTIONS.map((f) => (
+                      <option key={f.id} value={f.family}>{f.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <div className="flex items-center gap-2 text-[10px]">
+                  <span className="w-12 text-dim">Spacing</span>
+                  <input
+                    type="range" min={-2} max={10} step={0.2}
+                    value={selText.letterSpacing ?? 0}
+                    onChange={(e) => updateElement(selText.id, { letterSpacing: Number(e.target.value) }, `ls:${selText.id}`)}
+                    className="flex-1 accent-amber-500"
+                  />
+                  <span className="w-9 text-right mono">{(selText.letterSpacing ?? 0).toFixed(1)}</span>
+                </div>
+                <div className="flex items-center gap-1.5 text-[10px]">
+                  <button
+                    onClick={() => updateElement(selText.id, { fontWeight: selText.fontWeight === '700' ? '400' : '700' })}
+                    className={`flex-1 py-1 rounded border cursor-pointer font-bold ${selText.fontWeight === '700' ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' : 'bg-app border-line text-muted'}`}
+                  >
+                    Bold
+                  </button>
+                  <button
+                    onClick={() => updateElement(selText.id, { fontStyle: selText.fontStyle === 'italic' ? 'normal' : 'italic' })}
+                    className={`flex-1 py-1 rounded border cursor-pointer italic ${selText.fontStyle === 'italic' ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' : 'bg-app border-line text-muted'}`}
+                  >
+                    Italic
+                  </button>
+                  <button
+                    onClick={() => updateElement(selText.id, { align: 'left' })}
+                    className={`px-2 py-1 rounded border cursor-pointer ${selText.align === 'left' ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' : 'bg-app border-line text-muted'}`}
+                  >L</button>
+                  <button
+                    onClick={() => updateElement(selText.id, { align: 'center' })}
+                    className={`px-2 py-1 rounded border cursor-pointer ${selText.align === 'center' ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' : 'bg-app border-line text-muted'}`}
+                  >C</button>
+                  <button
+                    onClick={() => updateElement(selText.id, { align: 'right' })}
+                    className={`px-2 py-1 rounded border cursor-pointer ${selText.align === 'right' ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' : 'bg-app border-line text-muted'}`}
+                  >R</button>
                 </div>
               </div>
             ) : selPhotoEl && selPhoto ? (

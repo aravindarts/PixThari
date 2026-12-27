@@ -217,8 +217,11 @@ function buildTextSvg(el: TextElement, wPx: number, hPx: number, pxPerMm: number
     .map((line, i) => `<tspan x="${xPos.toFixed(1)}" y="${(startY + i * lineH).toFixed(1)}">${escapeXml(line)}</tspan>`)
     .join('');
 
+  const lsAttr = el.letterSpacing ? ` letter-spacing="${(el.letterSpacing * pxPerMm * 0.25).toFixed(1)}"` : '';
+  const styleAttr = el.fontStyle === 'italic' ? ' font-style="italic"' : '';
+  const strokeAttr = el.strokeColor && el.strokeWidthMm ? ` stroke="${escapeXml(el.strokeColor)}" stroke-width="${(el.strokeWidthMm * pxPerMm).toFixed(1)}" paint-order="stroke"` : '';
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${wPx}" height="${hPx}">
-    <text font-family="${escapeXml(el.fontFamily)}" font-size="${fontPx.toFixed(1)}" font-weight="${escapeXml(el.fontWeight || '400')}" fill="${escapeXml(el.color)}" text-anchor="${anchor}">${tspans}</text>
+    <text font-family="${escapeXml(el.fontFamily)}" font-size="${fontPx.toFixed(1)}" font-weight="${escapeXml(el.fontWeight || '400')}"${styleAttr}${lsAttr}${strokeAttr} fill="${escapeXml(el.color)}" text-anchor="${anchor}">${tspans}</text>
   </svg>`;
   return Buffer.from(svg);
 }

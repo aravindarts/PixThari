@@ -230,6 +230,10 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
     ...grid(5, 2).map((fr) => f(fr.x * 0.48, fr.y, fr.w * 0.48, fr.h)),
     ...grid(5, 2).map((fr) => f(0.52 + fr.x * 0.48, fr.y, fr.w * 0.48, fr.h)),
   ], WIDE),
+  // ─── Extra Wedding / Family Group Layouts ─────────────────────────────────
+  make('4-family-banner', 'Family Wide + 3 Detail (4)', 'hero', rowBands([{ cols: 1, weight: 1.85 }, { cols: 3, weight: 0.9 }]), WIDE),
+  make('6-family-hero', 'Dual Family Hero + 4 (6)', 'editorial', rowBands([{ cols: 2, weight: 1.5 }, { cols: 4, weight: 0.9 }]), WIDE),
+  make('8-luxury-gallery', 'Luxury Story 1+3+4 (8)', 'mosaic', rowBands([{ cols: 1, weight: 1.45 }, { cols: 3, weight: 1 }, { cols: 4, weight: 0.9 }]), WIDE),
 ];
 
 export const PRESET_TABS: Array<{ id: string; label: string; match: (count: number) => boolean }> = [

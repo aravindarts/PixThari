@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { useAlbumStore } from '../store/useAlbumStore';
 import { SPREAD_PRESETS, mmToPx, unitToMm } from '../../shared/units';
+import { BUILTIN_THEMES } from '../../shared/themes';
+import type { LayoutDensity, LayoutStylePreference } from '../../shared/smartLayoutEngine';
 import { PixThariLogo } from './PixThariLogo';
 import type { ColorProfile, ExportFormat, ExportProgressEvent, ExportValidationResult } from '../../shared/types';
 
@@ -26,6 +28,11 @@ export function Modals() {
   const [agMax, setAgMax] = useState(5);
   const [agOnlyShort, setAgOnlyShort] = useState(true);
   const [agSplitPages, setAgSplitPages] = useState(true);
+  const [agStyle, setAgStyle] = useState<LayoutStylePreference>('balanced');
+  const [agDensity, setAgDensity] = useState<LayoutDensity>('balanced');
+  const [agCropTol, setAgCropTol] = useState(38);
+  const [agThemeId, setAgThemeId] = useState<string>('');
+  const [agSmartPresets, setAgSmartPresets] = useState(true);
 
   // Export state
   const [expFormat, setExpFormat] = useState<ExportFormat>('pdf');
@@ -217,7 +224,38 @@ export function Modals() {
             <input type="number" min={1} max={100} value={agSpreads} onChange={(e) => setAgSpreads(Math.max(1, Number(e.target.value) || 1))} className="mt-1 w-full bg-app border border-line rounded px-3 py-1.5 text-fg mono text-sm" />
           </label>
           <label className="text-[11px] text-dim uppercase">Max Photos / Spread
-            <input type="number" min={1} max={10} value={agMax} onChange={(e) => setAgMax(Math.max(1, Number(e.target.value) || 4))} className="mt-1 w-full bg-app border border-line rounded px-3 py-1.5 text-fg mono text-sm" />
+            <input type="number" min={1} max={20} value={agMax} onChange={(e) => setAgMax(Math.max(1, Math.min(20, Number(e.target.value) || 4)))} className="mt-1 w-full bg-app border border-line rounded px-3 py-1.5 text-fg mono text-sm" />
+          </label>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="text-[11px] text-dim uppercase">Layout Style
+            <select value={agStyle} onChange={(e) => setAgStyle(e.target.value as LayoutStylePreference)} className="mt-1 w-full bg-app border border-line rounded px-3 py-1.5 text-fg text-xs">
+              <option value="balanced">Balanced (Diverse Mix)</option>
+              <option value="hero">Hero Prominence</option>
+              <option value="editorial">Editorial Magazine</option>
+              <option value="minimal">Luxury Minimal</option>
+              <option value="mosaic">Mosaic &amp; Collage</option>
+              <option value="panoramic">Panoramic Wide</option>
+              <option value="full-bleed">Full-Bleed Showcase</option>
+            </select>
+          </label>
+          <label className="text-[11px] text-dim uppercase">Layout Density
+            <select value={agDensity} onChange={(e) => setAgDensity(e.target.value as LayoutDensity)} className="mt-1 w-full bg-app border border-line rounded px-3 py-1.5 text-fg text-xs">
+              <option value="spacious">Spacious (Airy Margins)</option>
+              <option value="balanced">Balanced</option>
+              <option value="dense">Dense (Tight Collage)</option>
+            </select>
+          </label>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="text-[11px] text-dim uppercase">Album Theme (Optional)
+            <select value={agThemeId} onChange={(e) => setAgThemeId(e.target.value)} className="mt-1 w-full bg-app border border-line rounded px-3 py-1.5 text-fg text-xs">
+              <option value="">Keep current styling</option>
+              {BUILTIN_THEMES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </label>
+          <label className="text-[11px] text-dim uppercase">Crop Tolerance ({agCropTol}%)
+            <input type="range" min={10} max={65} value={agCropTol} onChange={(e) => setAgCropTol(Number(e.target.value))} className="mt-2.5 w-full accent-amber-500" />
           </label>
         </div>
         <label className="text-[11px] text-dim uppercase">Photo Pool
@@ -225,6 +263,10 @@ export function Modals() {
             <option value="all">All non-rejected photos ({allC})</option>
             <option value="short">Shortlisted &amp; Favorites only ({shortC})</option>
           </select>
+        </label>
+        <label className="flex items-center gap-2 text-xs text-fg bg-elevated border border-line rounded-lg px-3 py-2 cursor-pointer">
+          <input type="checkbox" checked={agSmartPresets} onChange={(e) => setAgSmartPresets(e.target.checked)} className="accent-amber-500" />
+          <span>Use <strong>Smart Full-Spread Layouts</strong> <span className="text-dim">(avoids narrow horizontal rows)</span></span>
         </label>
         <label className="flex items-center gap-2 text-xs text-fg bg-elevated border border-line rounded-lg px-3 py-2 cursor-pointer">
           <input type="checkbox" checked={agSplitPages} onChange={(e) => setAgSplitPages(e.target.checked)} className="accent-amber-500" />
@@ -236,7 +278,24 @@ export function Modals() {
       </>,
       <>
         <button onClick={() => setModal(null)} className="px-3 py-1.5 rounded bg-elevated border border-line text-xs cursor-pointer">Cancel</button>
-        <button onClick={() => autoGenerate({ targetSpreads: agSpreads, maxPerSpread: agMax, onlyShortlisted: agOnlyShort, preventCreaseOverlap: agSplitPages })} className="px-4 py-1.5 rounded bg-indigo text-white font-semibold text-xs hover:bg-indigo-500 cursor-pointer">Generate Draft</button>
+        <button
+          onClick={() =>
+            autoGenerate({
+              targetSpreads: agSpreads,
+              maxPerSpread: agMax,
+              onlyShortlisted: agOnlyShort,
+              preventCreaseOverlap: agSplitPages,
+              style: agStyle,
+              density: agDensity,
+              cropTolerance: agCropTol / 100,
+              themeId: agThemeId || null,
+              useSmartPresets: agSmartPresets,
+            })
+          }
+          className="px-4 py-1.5 rounded bg-indigo text-white font-semibold text-xs hover:bg-indigo-500 cursor-pointer"
+        >
+          Generate Album
+        </button>
       </>
     );
   }

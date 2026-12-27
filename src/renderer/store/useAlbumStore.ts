@@ -40,6 +40,9 @@ import {
   treeArchetype,
 } from '../../shared/layoutEngine';
 import { LAYOUT_PRESETS, PRESET_TABS, computePresetFramesMm, createPresetFromFrames, getPresetById } from '../../shared/layoutPresets';
+import { selectBestSmartLayout, type LayoutDensity, type LayoutStylePreference } from '../../shared/smartLayoutEngine';
+import { BUILTIN_THEMES, type AlbumTheme } from '../../shared/themes';
+import type { TypographyPreset } from '../../shared/typography';
 import { DECORATION_ASSETS } from '../../shared/decorations';
 import { PHOTO_EFFECT_PRESETS } from '../../shared/photoEffects';
 
@@ -171,7 +174,19 @@ interface AlbumStoreState {
   redo: () => void;
 
   // Editor Operations
-  autoGenerate: (opts: { targetSpreads: number; maxPerSpread: number; onlyShortlisted: boolean; preventCreaseOverlap?: boolean }) => void;
+  autoGenerate: (opts: {
+    targetSpreads: number;
+    maxPerSpread: number;
+    onlyShortlisted: boolean;
+    preventCreaseOverlap?: boolean;
+    style?: LayoutStylePreference;
+    density?: LayoutDensity;
+    cropTolerance?: number;
+    themeId?: string | null;
+    useSmartPresets?: boolean;
+  }) => void;
+  applyTheme: (theme: AlbumTheme, scope: 'spread' | 'album') => void;
+  addTypographyPreset: (preset: TypographyPreset) => void;
   shuffleActiveSpread: () => void;
   toggleEditorMode: (mode: EditorMode) => void;
   applyGlobalStyleMode: (mode: StyleMode) => void;
@@ -702,8 +717,19 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     get().toast(`Redid: ${entry.label}`, 'info');
   },
 
-  autoGenerate: ({ targetSpreads, maxPerSpread, onlyShortlisted, preventCreaseOverlap = true }) => {
+  autoGenerate: ({
+    targetSpreads,
+    maxPerSpread,
+    onlyShortlisted,
+    preventCreaseOverlap = true,
+    style = 'balanced',
+    density = 'balanced',
+    cropTolerance = 0.38,
+    themeId = null,
+    useSmartPresets = true,
+  }) => {
     const t0 = performance.now();
+    const theme = themeId ? BUILTIN_THEMES.find((t) => t.id === themeId) || null : null;
     get().mutate('Auto-Generate Album', (draft) => {
       const cfg = draft.config;
       const lockedChapters = new Set(draft.chapters.filter((c) => c.isLocked).map((c) => c.id));
@@ -743,6 +769,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       const baseBoxes = getSpreadContentBoxes(cfg, baseV);
       const evalBox = baseBoxes.full || baseBoxes.left!;
       let prevArch: string | null = null;
+      const recentPresetIds: string[] = [];
 
       for (const ch of draft.chapters) {
         if (ch.isLocked) {
@@ -764,8 +791,53 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
           const sp = makeSpread(cfg, ch.id);
           const v = sp.variants[0];
           v.sheetSplit = preventCreaseOverlap;
-          const boxes = getSpreadContentBoxes(cfg, v);
 
+          if (useSmartPresets) {
+            const pick = selectBestSmartLayout(slice, cfg, {
+              style: theme ? theme.preferredStyle : style,
+              density,
+              cropTolerance,
+              gutterSafe: preventCreaseOverlap,
+              recentPresetIds,
+              marginMm: theme?.marginMm,
+              gapMm: theme?.gapMm,
+              extraPresets: draft.customPresets || [],
+            });
+            if (pick) {
+              v.editorMode = 'free';
+              v.activePresetId = pick.preset.id;
+              v.elements = pick.elements.map((el) =>
+                theme
+                  ? {
+                      ...el,
+                      borderWidthMm: theme.borderWidthMm,
+                      borderColor: theme.borderColor,
+                      cornerRadiusMm: theme.cornerRadiusMm,
+                      effect: theme.photoEffect,
+                    }
+                  : el
+              );
+              if (theme) {
+                v.background = { ...theme.background };
+                v.bgHex = theme.background.color;
+                v.gapMm = theme.gapMm;
+              }
+              v.layoutScore = {
+                total: pick.score,
+                fill: Number((pick.fillRatio * 100).toFixed(1)),
+                balance: 90,
+                prominence: 90,
+                gutter: pick.gutterCrossings === 0 ? 100 : Math.max(40, 100 - pick.gutterCrossings * 20),
+                variety: recentPresetIds.includes(pick.preset.id) ? 60 : 100,
+                penalty: Number((pick.cropLossAvg * 25).toFixed(1)),
+              };
+              recentPresetIds.push(pick.preset.id);
+              newSpreads.push(sp);
+              continue;
+            }
+          }
+
+          const boxes = getSpreadContentBoxes(cfg, v);
           if (preventCreaseOverlap && boxes.left && boxes.right) {
             if (slice.length === 1) {
               // Single photo sits cleanly on the left page (never split across fold)
@@ -2007,6 +2079,75 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     if (!res) return;
     set((s) => ({ project: s.project ? { ...s.project, proofComments: res.comments } : null }));
     get().toast(`Imported ${res.imported} client proofing comment(s)`, 'ok');
+  },
+
+  applyTheme: (theme, scope) => {
+    const sp = getActiveSpread(get());
+    if (!sp) return;
+    get().mutate(`Apply Theme (${theme.name})`, (draft) => {
+      const targets = scope === 'album' ? draft.spreads.filter((s) => !s.isLocked) : [draft.spreads.find((s) => s.id === sp.id)!].filter(Boolean);
+      for (const t of targets) {
+        if (t.isLocked) continue;
+        const v = getActiveVariant(t);
+        if (!v) continue;
+        v.background = { ...theme.background };
+        v.bgHex = theme.background.color;
+        v.gapMm = theme.gapMm;
+        if (v.editorMode !== 'free') {
+          const res = resolveVariantElements(draft.config, v);
+          v.editorMode = 'free';
+          v.elements = [...res.photos, ...res.texts, ...res.shapes, ...res.decorations];
+        }
+        for (const el of v.elements) {
+          if (el.kind === 'photo') {
+            el.borderWidthMm = theme.borderWidthMm;
+            el.borderColor = theme.borderColor;
+            el.cornerRadiusMm = theme.cornerRadiusMm;
+            el.effect = theme.photoEffect;
+          } else if (el.kind === 'text') {
+            el.fontFamily = el.fontSizeMm >= 10 ? theme.fontHeading : theme.fontBody;
+            el.color = el.fontSizeMm >= 10 ? theme.headingColor : theme.bodyColor;
+          }
+        }
+      }
+    });
+    get().toast(`Applied theme "${theme.name}" to ${scope === 'album' ? 'album' : 'spread'}`, 'ok');
+  },
+
+  addTypographyPreset: (preset) => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked) return;
+    let newId = '';
+    get().mutate(`Add ${preset.label}`, (draft) => {
+      const t = draft.spreads.find((s) => s.id === sp.id)!;
+      const v = getActiveVariant(t)!;
+      const tw = draft.config.trimWidthMm;
+      const th = draft.config.trimHeightMm;
+      const el: TextElement = {
+        id: makeId('txt'),
+        kind: 'text',
+        name: preset.label,
+        text: preset.text,
+        x: Number((tw * 0.2).toFixed(2)),
+        y: Number((th * 0.4).toFixed(2)),
+        w: Number((tw * 0.6).toFixed(2)),
+        h: Number(Math.max(24, preset.fontSizeMm * 2.4).toFixed(2)),
+        fontFamily: preset.fontFamily,
+        fontSizeMm: preset.fontSizeMm,
+        fontWeight: preset.fontWeight,
+        fontStyle: preset.fontStyle,
+        letterSpacing: preset.letterSpacing,
+        lineHeight: preset.lineHeight,
+        align: 'center',
+        color: preset.color,
+        rotation: 0,
+        opacity: 1,
+        visible: true,
+      };
+      newId = el.id;
+      v.elements.push(el);
+    });
+    if (newId) set({ selectedElId: newId, selectedPhotoId: null, rightTab: 'element' });
   },
 
   exportPortableBackup: async () => {

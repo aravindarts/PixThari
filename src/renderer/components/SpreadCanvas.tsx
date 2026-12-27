@@ -873,10 +873,13 @@ export function SpreadCanvas({
                   text={t.text}
                   fontFamily={t.fontFamily}
                   fontSize={Math.max(4, t.fontSizeMm * scale)}
-                  fontStyle={`${t.fontStyle === 'italic' ? 'italic ' : ''}${t.fontWeight === '700' ? 'bold' : 'normal'}`.trim()}
+                  fontStyle={`${t.fontStyle === 'italic' ? 'italic ' : ''}${t.fontWeight === '700' || t.fontWeight === '600' ? 'bold' : 'normal'}`.trim()}
                   align={t.align}
                   verticalAlign="middle"
                   fill={t.color}
+                  stroke={t.strokeColor && t.strokeWidthMm ? t.strokeColor : undefined}
+                  strokeWidth={t.strokeColor && t.strokeWidthMm ? t.strokeWidthMm * scale : 0}
+                  letterSpacing={t.letterSpacing ? t.letterSpacing * scale * 0.25 : 0}
                   lineHeight={t.lineHeight ?? 1.25}
                 />
                 {isSelected && (
