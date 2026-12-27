@@ -91,12 +91,12 @@ function make(
 
 export const LAYOUT_PRESETS: LayoutPreset[] = [
   // ─── 1 Photo (6) ──────────────────────────────────────────────────────────
-  make('1-full-hero', 'Full Canvas Hero', 'hero', [f(0, 0, 1, 1)]),
-  make('1-centered', 'Gallery Frame', 'editorial', [f(0.14, 0.08, 0.72, 0.84)]),
-  make('1-left-page', 'Left Page Feature', 'asymmetrical', [f(0, 0, 0.48, 1)], WIDE),
-  make('1-right-page', 'Right Page Feature', 'asymmetrical', [f(0.52, 0, 0.48, 1)], WIDE),
-  make('1-pano-band', 'Cinema Panorama', 'panoramic', [f(0, 0.16, 1, 0.68)], WIDE),
-  make('1-tall-editorial', 'Editorial Portrait', 'editorial', [f(0.32, 0, 0.36, 1)]),
+  { ...make('1-full-hero', 'Full Canvas Hero', 'hero', [f(0, 0, 1, 1)]), allowGutterCross: true },
+  { ...make('1-centered', 'Gallery Frame', 'editorial', [f(0.14, 0.08, 0.72, 0.84)]), allowGutterCross: true },
+  { ...make('1-left-page', 'Left Page Feature', 'asymmetrical', [f(0, 0, 0.48, 1)], WIDE), intentionalSingleSided: true },
+  { ...make('1-right-page', 'Right Page Feature', 'asymmetrical', [f(0.52, 0, 0.48, 1)], WIDE), intentionalSingleSided: true },
+  { ...make('1-pano-band', 'Cinema Panorama', 'panoramic', [f(0, 0.16, 1, 0.68)], WIDE), allowGutterCross: true },
+  make('1-tall-editorial', 'Editorial Portrait', 'editorial', [f(0.32, 0, 0.36, 1)], ['square', 'portrait']),
 
   // ─── 2 Photos (8) ─────────────────────────────────────────────────────────
   make('2-split-50', 'Balanced Side by Side', 'symmetrical', [f(0, 0, 0.5, 1), f(0.5, 0, 0.5, 1)]),
@@ -120,8 +120,24 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
 
   // ─── 4 Photos (8) ─────────────────────────────────────────────────────────
   make('4-grid-2x2', 'Classic 2×2 Grid', 'symmetrical', grid(2, 2)),
-  make('4-hero-left-col', 'Hero Left + 3 Stack', 'hero', sideHero('left', 0.66, 1, 3)),
-  make('4-hero-right-col', 'Hero Right + 3 Stack', 'hero', sideHero('right', 0.66, 1, 3)),
+  make('4-hero-left-col', 'Hero Left + 3 Stack', 'hero', sideHero('left', 0.56, 1, 3), ['square', 'portrait']),
+  make('4-hero-right-col', 'Hero Right + 3 Stack', 'hero', sideHero('right', 0.56, 1, 3), ['square', 'portrait']),
+  make('4-dual-2col', 'Dual Page 2 + 2 Balanced', 'symmetrical', [
+    f(0, 0, 0.48, 0.5), f(0, 0.5, 0.48, 0.5),
+    f(0.52, 0, 0.48, 0.5), f(0.52, 0.5, 0.48, 0.5),
+  ], WIDE),
+  make('4-hero-left-page', 'Left Page Hero + Right 3', 'hero', [
+    f(0, 0, 0.48, 1),
+    f(0.52, 0, 0.24, 1), f(0.76, 0, 0.24, 0.5), f(0.76, 0.5, 0.24, 0.5),
+  ], WIDE),
+  make('4-hero-right-page', 'Left 3 + Right Page Hero', 'hero', [
+    f(0, 0, 0.24, 0.5), f(0, 0.5, 0.24, 0.5), f(0.24, 0, 0.24, 1),
+    f(0.52, 0, 0.48, 1),
+  ], WIDE),
+  make('4-dual-cols-safe', 'Gutter-Safe 4 Columns', 'symmetrical', [
+    f(0, 0, 0.24, 1), f(0.24, 0, 0.24, 1),
+    f(0.52, 0, 0.24, 1), f(0.76, 0, 0.24, 1),
+  ], WIDE),
   make('4-top-hero-3', 'Top Hero + 3 Strip', 'editorial', rowBands([{ cols: 1, weight: 1.6 }, { cols: 3, weight: 1 }])),
   make('4-bottom-hero-3', '3 Strip + Bottom Hero', 'editorial', rowBands([{ cols: 3, weight: 1 }, { cols: 1, weight: 1.6 }])),
   make('4-filmstrip', '4-Column Filmstrip', 'panoramic', grid(4, 1), WIDE),

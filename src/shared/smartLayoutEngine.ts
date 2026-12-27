@@ -5,7 +5,8 @@
  */
 
 import type { FreePhotoElement, LayoutPreset, PhotoRecord, PresetCategory, ProjectConfig, Rect } from './types';
-import { LAYOUT_PRESETS, computePresetFramesMm } from './layoutPresets';
+import { LAYOUT_PRESETS, classifyCanvasRatio, computePresetFramesMm } from './layoutPresets';
+import { getSafeDefaultCropPanY } from './layoutQuality';
 import { makeId } from './units';
 
 export type LayoutStylePreference = 'balanced' | 'hero' | 'editorial' | 'minimal' | 'mosaic' | 'panoramic' | 'full-bleed';
@@ -139,8 +140,19 @@ export function rankSmartLayouts(
     : { x: margin, y: margin, w: Math.max(20, config.trimWidthMm - margin * 2), h: Math.max(20, config.trimHeightMm - margin * 2) };
 
   const allPresets = [...(opts.extraPresets || []), ...LAYOUT_PRESETS];
-  const exactPool = allPresets.filter((p) => p.photoCount === count);
-  const pool = exactPool.length ? exactPool : allPresets.filter((p) => p.photoCount >= count).slice(0, 8);
+  const ratioClass = classifyCanvasRatio(config.trimWidthMm, config.trimHeightMm);
+
+  // Strictly exclude intentional single-sided presets (e.g. Left/Right Page Feature) from ordinary automatic spreads,
+  // and filter out presets incompatible with the spread's aspect ratio!
+  const compatiblePool = allPresets
+    .filter((p) => !p.intentionalSingleSided)
+    .filter((p) => p.supportedRatios.includes(ratioClass));
+  const exactPool = compatiblePool.filter((p) => p.photoCount === count);
+  const pool = exactPool.length
+    ? exactPool
+    : allPresets.filter((p) => !p.intentionalSingleSided && p.photoCount === count).length
+    ? allPresets.filter((p) => !p.intentionalSingleSided && p.photoCount === count)
+    : allPresets.filter((p) => p.photoCount >= count).slice(0, 8);
 
   const halfW = config.trimWidthMm / 2;
   const gHalf = (config.gutterWidthMm || 0) / 2;
@@ -150,7 +162,9 @@ export function rankSmartLayouts(
     const ordered = assignPhotosToFrames(photos, framesMm, heroSet);
 
     let cropSum = 0;
+    let maxCrop = 0;
     let gutterCrossings = 0;
+    let unsafeGutterCrossings = 0;
     let dpiPenalty = 0;
     let totalFrameArea = 0;
 
@@ -158,11 +172,18 @@ export function rankSmartLayouts(
       totalFrameArea += fr.w * fr.h;
       const p = ordered[i];
       if (!p) return;
-      const loss = computeCropLoss(p.aspectRatio, fr.w / Math.max(1, fr.h));
+      const frameAspect = fr.w / Math.max(1, fr.h);
+      const loss = computeCropLoss(p.aspectRatio, frameAspect);
       cropSum += loss;
-      if (fr.x < halfW + gHalf && fr.x + fr.w > halfW - gHalf && count > 1) {
+      if (loss > maxCrop) maxCrop = loss;
+
+      // Check gutter crossing for BOTH 1-photo AND multi-photo spreads!
+      if (fr.x < halfW + gHalf && fr.x + fr.w > halfW - gHalf) {
         gutterCrossings += 1;
+        const safePanoHero = count === 1 && Boolean(preset.allowGutterCross) && p.aspectRatio >= 1.55 && fr.w >= config.trimWidthMm * 0.68;
+        if (!safePanoHero) unsafeGutterCrossings += 1;
       }
+
       const effDpi = p.widthPx / Math.max(0.2, fr.w / 25.4);
       if (effDpi < 180) dpiPenalty += 8;
     });
@@ -170,40 +191,55 @@ export function rankSmartLayouts(
     const cropLossAvg = ordered.length ? cropSum / ordered.length : 0;
     const fillRatio = Math.min(1, totalFrameArea / Math.max(1, config.trimWidthMm * config.trimHeightMm));
 
-    let score = 70;
-    score += fillRatio * 24; // Strongly rewards filling the spread (fixes skinny horizontal rows!)
-    score -= Math.max(0, cropLossAvg - cropTolerance * 0.45) * 58;
-    score += matchesStyle(preset.category, style);
-    if (gutterSafe && count > 1) score -= gutterCrossings * 14;
-    score -= dpiPenalty;
-    if (recentSet.has(preset.id)) score -= 18; // Album-wide layout diversity!
+    // Check left/right balance to prevent accidentally empty pages
+    const hasLeft = framesMm.some((fr) => fr.x < halfW - 2);
+    const hasRight = framesMm.some((fr) => fr.x + fr.w > halfW + 2);
+    const hasEmptySide = !hasLeft || !hasRight;
 
-    const elements: FreePhotoElement[] = framesMm.map((fr, i) => ({
-      id: makeId('el'),
-      kind: 'photo',
-      photoId: ordered[i]?.id ?? null,
-      slotIndex: i,
-      x: fr.x,
-      y: fr.y,
-      w: fr.w,
-      h: fr.h,
-      rotation: 0,
-      borderWidthMm: 0,
-      borderColor: '#FFFFFF',
-      cornerRadiusMm: 0,
-      crop: null,
-      cropZoom: 1,
-      cropPanX: 0,
-      cropPanY: 0,
-      opacity: 1,
-      visible: true,
-    }));
+    let score = 70;
+    score += fillRatio * 24;
+    score -= Math.max(0, cropLossAvg - cropTolerance * 0.4) * 60;
+    if (maxCrop > 0.48) score -= 28; // Strongly reject head-slicing extreme strips!
+    score += matchesStyle(preset.category, style);
+    if (gutterSafe) score -= unsafeGutterCrossings * 22;
+    score -= dpiPenalty;
+
+    // Hard validity cap: critical failures can never beat valid candidates
+    const hasCritical = hasEmptySide || maxCrop > 0.56 || (gutterSafe && unsafeGutterCrossings > 0);
+    if (hasCritical) score = Math.min(score, 49);
+    // Apply diversity penalty after cap so even fallback candidates alternate cleanly
+    if (recentSet.has(preset.id)) score -= 24;
+
+    const elements: FreePhotoElement[] = framesMm.map((fr, i) => {
+      const p = ordered[i];
+      const frameAspect = fr.w / Math.max(1, fr.h);
+      return {
+        id: makeId('el'),
+        kind: 'photo',
+        photoId: p?.id ?? null,
+        slotIndex: i,
+        x: fr.x,
+        y: fr.y,
+        w: fr.w,
+        h: fr.h,
+        rotation: 0,
+        borderWidthMm: 0,
+        borderColor: '#FFFFFF',
+        cornerRadiusMm: 0,
+        crop: null,
+        cropZoom: 1,
+        cropPanX: 0,
+        cropPanY: p ? getSafeDefaultCropPanY(p.aspectRatio, frameAspect) : 0,
+        opacity: 1,
+        visible: true,
+      };
+    });
 
     return {
       preset,
-      score: Number(score.toFixed(1)),
+      score: Number(Math.max(0, Math.min(100, score)).toFixed(1)),
       cropLossAvg: Number(cropLossAvg.toFixed(3)),
-      gutterCrossings,
+      gutterCrossings: unsafeGutterCrossings,
       fillRatio: Number(fillRatio.toFixed(3)),
       orderedPhotos: ordered,
       framesMm,

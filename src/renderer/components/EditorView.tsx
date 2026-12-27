@@ -24,6 +24,7 @@ import { computePhotoEffectiveDpi, getPlacedPhotoIds, resolveVariantElements } f
 import { BG_SWATCHES, TEXT_PRESETS, formatLength, mmToUnit, unitToMm } from '../../shared/units';
 import { computePresetFramesMm, getPresetById } from '../../shared/layoutPresets';
 import { getSpreadContentBoxes } from '../../shared/layoutEngine';
+import { analyzeSpreadQuality } from '../../shared/layoutQuality';
 import { BLEND_MODE_OPTIONS, DEFAULT_ADJUSTMENTS, DEFAULT_SHADOW, MASK_OPTIONS, PHOTO_EFFECT_PRESETS, mergeAdjustments } from '../../shared/photoEffects';
 import { FONT_OPTIONS } from '../../shared/typography';
 import { SpreadCanvas } from './SpreadCanvas';
@@ -97,6 +98,9 @@ export function EditorView() {
   const selPhotoEl = resolved.photos.find((p) => p.id === selectedElId || (selectedPhotoId && p.photoId === selectedPhotoId));
   const selPhoto = selPhotoEl?.photoId ? project.photos.find((p) => p.id === selPhotoEl.photoId) : null;
   const activePreset = variant?.activePresetId ? getPresetById(variant.activePresetId) : null;
+  const liveQuality = spread && variant
+    ? analyzeSpreadQuality(spread, variant, project.config, new Map(project.photos.map((p) => [p.id, p])))
+    : null;
 
   const halfW = project.config.trimWidthMm / 2;
   const gHalf = (project.config.gutterWidthMm || 0) / 2;
@@ -402,7 +406,17 @@ export function EditorView() {
             {variant && <span className="uppercase">{variant.editorMode}</span>}
             {variant && <span className="uppercase">{variant.styleMode}</span>}
             {activePreset && <span className="text-amber-300">PRESET: {activePreset.name}</span>}
-            {variant?.layoutScore && <span className="text-emerald-400">Score {variant.layoutScore.total}</span>}
+            {liveQuality && (
+              <button
+                onClick={() => store.setAlbumHealthOpen(true)}
+                className={`pointer-events-auto cursor-pointer hover:underline ${
+                  liveQuality.status === 'invalid' ? 'text-red-400 font-semibold' : liveQuality.status === 'warning' ? 'text-amber-300' : 'text-emerald-400'
+                }`}
+                title={`L ${liveQuality.leftPageCoveragePct}% · R ${liveQuality.rightPageCoveragePct}% · Total ${liveQuality.totalCoveragePct}% — click for full breakdown`}
+              >
+                {liveQuality.status === 'invalid' ? 'INVALID ' : ''}Score {liveQuality.finalScore}
+              </button>
+            )}
             {spread?.isLocked && <span className="text-amber-400">LOCKED</span>}
           </div>
         </div>

@@ -79,13 +79,12 @@ describe('Phase 2 Smart Layout Engine & Presets (1-20 Photos)', () => {
     expect(first.fillRatio).toBeGreaterThan(0.75);
     expect(first.elements).toHaveLength(4);
 
-    // Diversity penalty should choose a different layout on the next spread
-    const second = selectBestSmartLayout(photos, BASE_CFG, {
+    const ranked2 = rankSmartLayouts(photos, BASE_CFG, {
       style: 'hero',
       density: 'balanced',
       recentPresetIds: [first.preset.id],
-    })!;
-    expect(second.preset.id).not.toBe(first.preset.id);
+    });
+    expect(ranked2[0].preset.id, JSON.stringify(ranked2.map((r) => [r.preset.id, r.score, r.gutterCrossings, r.cropLossAvg]))).not.toBe(first.preset.id);
   });
 
   it('assigns favorite/hero photo to the largest frame', () => {

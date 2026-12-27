@@ -7,6 +7,7 @@ import { SelectionView } from './components/SelectionView';
 import { EditorView } from './components/EditorView';
 import { OverviewView } from './components/OverviewView';
 import { ShortcutHelpModal } from './components/ShortcutHelpModal';
+import { AlbumHealthModal } from './components/AlbumHealthModal';
 import { DemoModal } from './components/DemoModal';
 import { PreviewOverlay, WorkspaceOverlay } from './components/Overlays';
 import { Modals } from './components/Modals';
@@ -30,7 +31,7 @@ import {
 } from './utils/shortcutManager';
 
 export default function App() {
-  const { view, project, loadProjects, shortcutHelpOpen, setShortcutHelpOpen, demoModalMode, setDemoModalMode, psdReport, setPsdReport } = useAlbumStore();
+  const { view, project, loadProjects, shortcutHelpOpen, setShortcutHelpOpen, albumHealthOpen, setAlbumHealthOpen, demoModalMode, setDemoModalMode, psdReport, setPsdReport } = useAlbumStore();
 
   useEffect(() => {
     loadProjects();
@@ -371,6 +372,7 @@ export default function App() {
       <WorkspaceOverlay />
       <PreviewOverlay />
       {shortcutHelpOpen && <ShortcutHelpModal onClose={() => setShortcutHelpOpen(false)} />}
+      {albumHealthOpen && <AlbumHealthModal onClose={() => setAlbumHealthOpen(false)} />}
       {demoModalMode && <DemoModal mode={demoModalMode} onClose={() => setDemoModalMode(null)} />}
       {psdReport && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setPsdReport(null)}>

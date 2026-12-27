@@ -241,6 +241,8 @@ export interface LayoutPreset {
   category: PresetCategory;
   frames: NormalizedFrame[];
   supportedRatios: SupportedCanvasRatio[];
+  intentionalSingleSided?: boolean; // True only for deliberate Left/Right editorial feature layouts
+  allowGutterCross?: boolean;       // True only for intentional panoramic/full-bleed spreads
 }
 
 export interface FreePhotoElement extends Rect {

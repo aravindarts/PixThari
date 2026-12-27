@@ -34,6 +34,7 @@ import {
   hasActiveAdjustments,
 } from '../../shared/photoEffects';
 import { BACKGROUND_TEXTURES, resolveDecorationSvg, svgToDataUrl } from '../../shared/decorations';
+import { getSafeDefaultCropPanY } from '../../shared/layoutQuality';
 
 export interface SpreadMetrics {
   paperX: number;
@@ -218,7 +219,7 @@ function mapCanvasBlend(mode?: BlendMode): GlobalCompositeOperation {
   return mode as GlobalCompositeOperation;
 }
 
-function computeCoverCrop(img: HTMLImageElement, frameW: number, frameH: number, panX = 0, panY = 0, zoom = 1) {
+function computeCoverCrop(img: HTMLImageElement, frameW: number, frameH: number, panX = 0, panY?: number, zoom = 1) {
   const iw = img.naturalWidth || img.width;
   const ih = img.naturalHeight || img.height;
   if (!iw || !ih || frameW <= 0 || frameH <= 0) return undefined;
@@ -232,9 +233,11 @@ function computeCoverCrop(img: HTMLImageElement, frameW: number, frameH: number,
   const ch = baseH / z;
   const maxX = Math.max(0, iw - cw);
   const maxY = Math.max(0, ih - ch);
+  // Headroom-safe vertical bias (-0.55) prevents slicing heads when user hasn't manually panned
+  const effectivePanY = getSafeDefaultCropPanY(ir, fr, panY);
   return {
     x: maxX * Math.max(0, Math.min(1, (panX + 1) / 2)),
-    y: maxY * Math.max(0, Math.min(1, (panY + 1) / 2)),
+    y: maxY * Math.max(0, Math.min(1, (effectivePanY + 1) / 2)),
     width: cw,
     height: ch,
   };
@@ -563,7 +566,7 @@ export function SpreadCanvas({
 
             const fitMode = el.fitMode || 'fill';
             const coverCrop = rawImg && fitMode === 'fill'
-              ? computeCoverCrop(rawImg, innerW, innerH, el.cropPanX ?? 0, el.cropPanY ?? 0, el.cropZoom ?? 1)
+              ? computeCoverCrop(rawImg, innerW, innerH, el.cropPanX ?? 0, el.cropPanY, el.cropZoom ?? 1)
               : undefined;
             const fitRect = rawImg && fitMode === 'fit' ? computeFitRect(rawImg, innerW, innerH) : null;
             const hasShadow = Boolean(el.shadow?.enabled);

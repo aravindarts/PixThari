@@ -230,24 +230,62 @@ export function CreativeToolbar({
           </div>
 
           <div className="flex-1 overflow-x-auto overflow-y-hidden flex items-center gap-2 pb-1">
-            {activeTab === 'themes' && filteredThemes.map((th) => (
-              <button
-                key={th.id}
-                onClick={() => onApplyTheme(th, scope === 'album' ? 'album' : 'spread')}
-                title={th.description}
-                className="w-40 h-20 shrink-0 rounded-lg border border-line hover:border-accent overflow-hidden bg-panel flex flex-col cursor-pointer transition text-left"
-              >
-                <div className="flex h-10 w-full">
-                  {th.palette.map((hex, i) => (
-                    <span key={i} className="flex-1 h-full" style={{ background: hex }} />
-                  ))}
-                </div>
-                <div className="px-2 py-1 flex-1 flex flex-col justify-center">
-                  <span className="text-[11px] font-semibold truncate">{th.name}</span>
-                  <span className="text-[9px] text-muted capitalize truncate">{th.photoEffect} · {th.preferredStyle}</span>
-                </div>
-              </button>
-            ))}
+            {activeTab === 'themes' && filteredThemes.map((th) => {
+              const bgCss =
+                th.background.kind === 'linear-gradient'
+                  ? `linear-gradient(${th.background.angle ?? 135}deg, ${th.background.color}, ${th.background.color2})`
+                  : th.background.kind === 'radial-gradient'
+                  ? `radial-gradient(circle, ${th.background.color}, ${th.background.color2})`
+                  : th.background.color;
+              return (
+                <button
+                  key={th.id}
+                  onClick={() => onApplyTheme(th, scope === 'album' ? 'album' : 'spread')}
+                  title={th.description}
+                  className="w-44 h-24 shrink-0 rounded-lg border border-line hover:border-accent overflow-hidden bg-panel flex flex-col cursor-pointer transition text-left"
+                >
+                  {/* Real miniature rendered spread preview */}
+                  <div
+                    className="relative h-16 w-full flex items-center justify-between px-2 py-1.5 overflow-hidden"
+                    style={{ background: bgCss }}
+                  >
+                    {/* Center crease hint */}
+                    <span className="absolute inset-y-0 left-1/2 w-px border-l border-dashed border-black/20" />
+                    {/* Left hero photo frame with theme border & corner radius */}
+                    <div
+                      className="w-[46%] h-full bg-gradient-to-br from-amber-300/80 via-rose-300/75 to-indigo-400/70 shadow-sm flex items-end p-0.5"
+                      style={{
+                        border: th.borderWidthMm > 0 ? `1.5px solid ${th.borderColor}` : 'none',
+                        borderRadius: `${Math.min(4, th.cornerRadiusMm)}px`,
+                      }}
+                    >
+                      <span className="text-[6px] px-0.5 rounded bg-black/40 text-white" style={{ fontFamily: th.fontHeading }}>Aa</span>
+                    </div>
+                    {/* Right editorial pair + sample title */}
+                    <div className="w-[46%] h-full flex flex-col justify-between gap-1">
+                      <div
+                        className="h-[58%] w-full bg-gradient-to-tr from-sky-200/80 via-amber-200/80 to-stone-300/80 shadow-sm"
+                        style={{
+                          border: th.borderWidthMm > 0 ? `1.5px solid ${th.borderColor}` : 'none',
+                          borderRadius: `${Math.min(4, th.cornerRadiusMm)}px`,
+                        }}
+                      />
+                      <div className="text-[7px] font-semibold truncate text-center leading-none" style={{ color: th.headingColor, fontFamily: th.fontHeading }}>
+                        Forever Together
+                      </div>
+                    </div>
+                  </div>
+                  <div className="px-2 py-1 flex-1 flex items-center justify-between gap-1 bg-panel">
+                    <span className="text-[10px] font-semibold truncate">{th.name}</span>
+                    <div className="flex gap-0.5 shrink-0">
+                      {th.palette.slice(0, 3).map((hex, i) => (
+                        <span key={i} className="w-2 h-2 rounded-full border border-white/20" style={{ background: hex }} />
+                      ))}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
 
             {activeTab === 'backgrounds' && (
               <>
@@ -301,12 +339,22 @@ export function CreativeToolbar({
                 className="w-22 h-20 shrink-0 rounded-lg border border-line bg-elevated hover:border-accent flex flex-col items-center justify-center gap-1.5 cursor-pointer p-1.5"
               >
                 <svg viewBox="0 0 60 44" className="w-12 h-9">
-                  <path
-                    d={buildMaskSvgPath(m.id, 60, 44, 7)}
-                    fill={m.id === 'soft-edge' || m.id === 'feathered' ? 'rgba(245,158,11,0.5)' : '#f59e0b'}
-                    stroke="#fef3c7"
-                    strokeWidth="1.2"
-                  />
+                  <defs>
+                    <clipPath id={`mp_${m.id}`}>
+                      <path d={buildMaskSvgPath(m.id, 60, 44, 7)} />
+                    </clipPath>
+                    <linearGradient id={`mg_${m.id}`} x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stopColor="#fde68a" />
+                      <stop offset="55%" stopColor="#fb923c" />
+                      <stop offset="100%" stopColor="#4f46e5" />
+                    </linearGradient>
+                  </defs>
+                  {/* Sample photographic scene clipped by the actual mask path */}
+                  <g clipPath={`url(#mp_${m.id})`} opacity={m.id === 'soft-edge' || m.id === 'feathered' ? 0.72 : 1}>
+                    <rect width="60" height="44" fill={`url(#mg_${m.id})`} />
+                    <circle cx="44" cy="13" r="6" fill="#fef9c3" opacity="0.9" />
+                    <path d="M0 36 L18 18 L34 32 L46 21 L60 36 V44 H0 Z" fill="#1e293b" opacity="0.72" />
+                  </g>
                 </svg>
                 <span className="text-[9px] truncate w-full text-center">{m.label}</span>
               </button>

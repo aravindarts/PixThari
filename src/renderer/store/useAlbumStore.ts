@@ -91,6 +91,7 @@ interface AlbumStoreState {
   pageViewMode: 'spread' | 'left' | 'right';
   canvasZoom: number;
   shortcutHelpOpen: boolean;
+  albumHealthOpen: boolean;
   demoModalMode: null | 'create' | 'import';
   psdReport: PsdImportReport | null;
   copiedStyle: SavedStylePayload | null;
@@ -123,6 +124,7 @@ interface AlbumStoreState {
   setPageViewMode: (mode: 'spread' | 'left' | 'right') => void;
   setCanvasZoom: (zoom: number) => void;
   setShortcutHelpOpen: (open: boolean) => void;
+  setAlbumHealthOpen: (open: boolean) => void;
   setDemoModalMode: (mode: null | 'create' | 'import') => void;
   setPsdReport: (r: PsdImportReport | null) => void;
   openDemoState: (state: ProjectState) => void;
@@ -363,6 +365,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   pageViewMode: 'spread',
   canvasZoom: 1,
   shortcutHelpOpen: false,
+  albumHealthOpen: false,
   demoModalMode: null,
   psdReport: null,
   copiedStyle: null,
@@ -412,6 +415,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   setPageViewMode: (pageViewMode) => set({ pageViewMode }),
   setCanvasZoom: (zoom) => set({ canvasZoom: clamp(zoom, 0.35, 3.0) }),
   setShortcutHelpOpen: (shortcutHelpOpen) => set({ shortcutHelpOpen }),
+  setAlbumHealthOpen: (albumHealthOpen) => set({ albumHealthOpen }),
   setDemoModalMode: (demoModalMode) => set({ demoModalMode }),
   setPsdReport: (psdReport) => set({ psdReport }),
   openDemoState: (state) => {

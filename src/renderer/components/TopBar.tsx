@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, Eye, Grid2x2, Info, Keyboard, Moon, Plus, Redo2, Sparkles, Sun, Undo2 } from 'lucide-react';
+import { ArrowLeft, Download, Eye, Grid2x2, Info, Keyboard, Moon, Plus, Redo2, ShieldCheck, Sparkles, Sun, Undo2 } from 'lucide-react';
 import { useAlbumStore } from '../store/useAlbumStore';
 import { PixThariLogo } from './PixThariLogo';
 import type { ProjectStatus, Unit } from '../../shared/types';
@@ -7,7 +7,7 @@ export function TopBar() {
   const {
     theme, toggleTheme, view, setView, project, closeProject, setModal,
     importPhotos, undo, redo, undoStack, redoStack, setPreviewOpen, mutate,
-    setShortcutHelpOpen, setDemoModalMode,
+    setShortcutHelpOpen, setDemoModalMode, setAlbumHealthOpen,
   } = useAlbumStore();
 
   const btnBase = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
@@ -106,6 +106,9 @@ export function TopBar() {
         >
           {(['in', 'cm', 'mm', 'px'] as Unit[]).map((u) => <option key={u} value={u}>{u}</option>)}
         </select>
+        <button onClick={() => setAlbumHealthOpen(true)} className={`${btnBase} bg-elevated border border-line hover:border-emerald-500/50 text-emerald-300`} title="Review & Optimize Album (Read-Only Analysis)">
+          <ShieldCheck size={13} /> Review
+        </button>
         <button onClick={() => setShortcutHelpOpen(true)} className={`${btnBase} hover:bg-hover text-muted`} title="Keyboard Shortcuts (?)">
           <Keyboard size={14} />
         </button>

@@ -31,6 +31,7 @@ import {
   hasActiveAdjustments,
 } from '../src/shared/photoEffects';
 import { BACKGROUND_TEXTURES, resolveDecorationSvg } from '../src/shared/decorations';
+import { getSafeDefaultCropPanY } from '../src/shared/layoutQuality';
 
 // Keep libvips memory bounded on 8 GB laptops
 sharp.cache({ memory: 256, files: 20, items: 64 });
@@ -330,8 +331,9 @@ async function applyPhotoElementTransform(
       const cropH = Math.max(1, Math.round(baseH / z));
       const maxPanX = Math.max(0, iw - cropW);
       const maxPanY = Math.max(0, ih - cropH);
+      const effectivePanY = getSafeDefaultCropPanY(imgRatio, innerW / innerH, el.cropPanY);
       const cropX = Math.round(maxPanX * Math.max(0, Math.min(1, ((el.cropPanX ?? 0) + 1) / 2)));
-      const cropY = Math.round(maxPanY * Math.max(0, Math.min(1, ((el.cropPanY ?? 0) + 1) / 2)));
+      const cropY = Math.round(maxPanY * Math.max(0, Math.min(1, (effectivePanY + 1) / 2)));
       pipe = pipe.extract({ left: cropX, top: cropY, width: cropW, height: cropH });
     }
     pipe = pipe.resize(innerW, innerH, { fit: 'fill', kernel: sharp.kernel.lanczos3 });
