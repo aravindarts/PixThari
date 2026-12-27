@@ -48,7 +48,13 @@ export const MASK_OPTIONS: Array<{ id: MaskShape; label: string; description: st
   { id: 'arch', label: 'Arch', description: 'Classic wedding cathedral arch top' },
   { id: 'heart', label: 'Heart', description: 'Romantic heart silhouette mask' },
   { id: 'diamond', label: 'Diamond', description: 'Faceted editorial diamond crop' },
-  { id: 'soft-edge', label: 'Soft Edge', description: 'Feathered vignette fade into background' },
+  { id: 'hexagon', label: 'Hexagon', description: 'Clean geometric hexagonal frame' },
+  { id: 'scalloped', label: 'Scalloped', description: 'Vintage postage-stamp scalloped edge' },
+  { id: 'organic', label: 'Organic Blob', description: 'Soft curved fine-art organic shape' },
+  { id: 'brush', label: 'Brush Stroke', description: 'Expressive hand-brushed mask silhouette' },
+  { id: 'film-edge', label: 'Film Edge', description: 'Analog rounded-notch film gate mask' },
+  { id: 'feathered', label: 'Feathered', description: 'Gentle elliptical soft fade edge' },
+  { id: 'soft-edge', label: 'Soft Edge', description: 'Wide vignette fade into background' },
 ];
 
 export interface PhotoEffectMeta {
@@ -122,6 +128,46 @@ export const PHOTO_EFFECT_PRESETS: PhotoEffectMeta[] = [
     description: 'Elevated borderless gallery print with soft depth shadow',
     defaultCornerRadiusMm: 2.5,
     defaultShadow: { enabled: true, color: '#000000', blurMm: 12, offsetXMm: 0, offsetYMm: 6, opacity: 0.42 },
+  },
+  {
+    id: 'staggered',
+    label: 'Staggered Print',
+    description: 'Slight candid editorial tilt with offset shadow',
+    defaultBorderMm: 2.5,
+    defaultBorderColor: '#FFFFFF',
+    defaultRotation: 2.2,
+    defaultShadow: { enabled: true, color: '#000000', blurMm: 8, offsetXMm: 2, offsetYMm: 3.5, opacity: 0.34 },
+  },
+  {
+    id: 'double-frame',
+    label: 'Double Frame',
+    description: 'Classic luxury inner hairline border inside mat frame',
+    defaultBorderMm: 3,
+    defaultBorderColor: '#FAF8F5',
+    defaultShadow: { enabled: true, color: '#000000', blurMm: 7, offsetXMm: 0, offsetYMm: 3, opacity: 0.28 },
+  },
+  {
+    id: 'fine-art-border',
+    label: 'Fine-Art Mat',
+    description: 'Gallery deckled museum border with crisp gold accent line',
+    defaultBorderMm: 4,
+    defaultBorderColor: '#FFFFFF',
+    defaultShadow: { enabled: true, color: '#000000', blurMm: 6, offsetXMm: 0, offsetYMm: 2, opacity: 0.22 },
+  },
+  {
+    id: 'soft-fade',
+    label: 'Soft Fade',
+    description: 'Feathered dreamy blend fading softly into the spread',
+    defaultBorderMm: 0,
+    defaultMask: 'feathered',
+  },
+  {
+    id: 'editorial-frame',
+    label: 'Editorial Frame',
+    description: 'Magazine-style offset corner rule accent',
+    defaultBorderMm: 2,
+    defaultBorderColor: '#FFFFFF',
+    defaultShadow: { enabled: true, color: '#000000', blurMm: 9, offsetXMm: 0, offsetYMm: 4, opacity: 0.28 },
   },
 ];
 
@@ -201,6 +247,32 @@ export function buildMaskSvgPath(mask: MaskShape | undefined, w: number, h: numb
   if (m === 'diamond') {
     return `M ${w / 2} 0 L ${w} ${h / 2} L ${w / 2} ${h} L 0 ${h / 2} Z`;
   }
+  if (m === 'hexagon') {
+    return `M ${w * 0.25} 0 L ${w * 0.75} 0 L ${w} ${h * 0.5} L ${w * 0.75} ${h} L ${w * 0.25} ${h} L 0 ${h * 0.5} Z`;
+  }
+  if (m === 'scalloped') {
+    const seg = 6;
+    const dx = w / seg;
+    const dy = h / seg;
+    const r = Math.min(dx, dy) * 0.26;
+    let d = `M 0 ${r}`;
+    for (let i = 0; i < seg; i++) d += ` Q ${(i + 0.5) * dx} ${-r * 0.4} ${(i + 1) * dx} ${r}`;
+    for (let i = 0; i < seg; i++) d += ` Q ${w + r * 0.4} ${(i + 0.5) * dy} ${w} ${(i + 1) * dy}`;
+    for (let i = seg; i > 0; i--) d += ` Q ${(i - 0.5) * dx} ${h + r * 0.4} ${(i - 1) * dx} ${h}`;
+    for (let i = seg; i > 0; i--) d += ` Q ${-r * 0.4} ${(i - 0.5) * dy} 0 ${(i - 1) * dy}`;
+    return d + ' Z';
+  }
+  if (m === 'organic') {
+    return `M ${w * 0.14} ${h * 0.18} C ${w * 0.35} ${-h * 0.04}, ${w * 0.78} ${h * 0.02}, ${w * 0.92} ${h * 0.24} C ${w * 1.04} ${h * 0.46}, ${w * 0.95} ${h * 0.86}, ${w * 0.72} ${h * 0.94} C ${w * 0.42} ${h * 1.04}, ${w * 0.08} ${h * 0.94}, ${w * 0.04} ${h * 0.62} C 0 ${h * 0.38}, ${w * 0.02} ${h * 0.28}, ${w * 0.14} ${h * 0.18} Z`;
+  }
+  if (m === 'brush' || m === 'film-edge') {
+    const r = Math.min(w, h) * 0.05;
+    if (m === 'film-edge') {
+      return `M ${r} ${r * 0.6} H ${w - r} L ${w} ${r * 1.6} V ${h - r * 1.6} L ${w - r} ${h - r * 0.6} H ${r} L 0 ${h - r * 1.6} V ${r * 1.6} Z`;
+    }
+    const pts = buildTornPaperPoints('brush-mask', w, h);
+    return `M ${pts.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join(' L ')} Z`;
+  }
   if (m === 'heart') {
     const sx = w / 100;
     const sy = h / 100;
@@ -239,12 +311,13 @@ export function buildMaskSvgMarkup(
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><polygon points="${poly}" fill="white"/></svg>`;
   }
   if (m === 'none' && radiusPx <= 0.5) return null;
-  if (m === 'soft-edge') {
+  if (m === 'soft-edge' || m === 'feathered') {
+    const inner = m === 'feathered' ? '45%' : '55%';
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
       <defs>
         <radialGradient id="fe" cx="50%" cy="50%" r="50%">
-          <stop offset="55%" stop-color="white" stop-opacity="1"/>
-          <stop offset="86%" stop-color="white" stop-opacity="0.65"/>
+          <stop offset="${inner}" stop-color="white" stop-opacity="1"/>
+          <stop offset="84%" stop-color="white" stop-opacity="0.58"/>
           <stop offset="100%" stop-color="white" stop-opacity="0"/>
         </radialGradient>
       </defs>
@@ -314,6 +387,48 @@ export function applyMaskCanvasClip(
     ctx.lineTo(w, h / 2);
     ctx.lineTo(w / 2, h);
     ctx.lineTo(0, h / 2);
+    ctx.closePath();
+    return;
+  }
+  if (m === 'hexagon') {
+    ctx.beginPath();
+    ctx.moveTo(w * 0.25, 0);
+    ctx.lineTo(w * 0.75, 0);
+    ctx.lineTo(w, h * 0.5);
+    ctx.lineTo(w * 0.75, h);
+    ctx.lineTo(w * 0.25, h);
+    ctx.lineTo(0, h * 0.5);
+    ctx.closePath();
+    return;
+  }
+  if (m === 'brush') {
+    const pts = buildTornPaperPoints('brush-mask', w, h);
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => { if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.closePath();
+    return;
+  }
+  if (m === 'organic') {
+    ctx.beginPath();
+    ctx.moveTo(w * 0.14, h * 0.18);
+    ctx.bezierCurveTo(w * 0.35, -h * 0.04, w * 0.78, h * 0.02, w * 0.92, h * 0.24);
+    ctx.bezierCurveTo(w * 1.04, h * 0.46, w * 0.95, h * 0.86, w * 0.72, h * 0.94);
+    ctx.bezierCurveTo(w * 0.42, h * 1.04, w * 0.08, h * 0.94, w * 0.04, h * 0.62);
+    ctx.bezierCurveTo(0, h * 0.38, w * 0.02, h * 0.28, w * 0.14, h * 0.18);
+    ctx.closePath();
+    return;
+  }
+  if (m === 'scalloped') {
+    const seg = 6;
+    const dx = w / seg;
+    const dy = h / seg;
+    const r = Math.min(dx, dy) * 0.22;
+    ctx.beginPath();
+    ctx.moveTo(r, r);
+    for (let i = 0; i < seg; i++) ctx.lineTo((i + 0.5) * dx, 0), ctx.lineTo((i + 1) * dx, r);
+    for (let i = 0; i < seg; i++) ctx.lineTo(w, (i + 0.5) * dy), ctx.lineTo(w - r, (i + 1) * dy);
+    for (let i = seg; i > 0; i--) ctx.lineTo((i - 0.5) * dx, h), ctx.lineTo((i - 1) * dx, h - r);
+    for (let i = seg; i > 0; i--) ctx.lineTo(0, (i - 0.5) * dy), ctx.lineTo(r, (i - 1) * dy);
     ctx.closePath();
     return;
   }
@@ -489,6 +604,22 @@ export function buildEffectOverlaySvg(effect: PhotoEffectKind | undefined, w: nu
       <rect x="0" y="0" width="${w}" height="${bar}" fill="#121214"/>
       <rect x="0" y="${h - bar}" width="${w}" height="${bar}" fill="#121214"/>
       ${holes}
+    </svg>`;
+  }
+  if (effect === 'double-frame' || effect === 'fine-art-border') {
+    const pad = Math.max(6, Math.min(w, h) * 0.045);
+    const stroke = effect === 'fine-art-border' ? '#D4A24C' : '#C8BFA8';
+    const sw = Math.max(1.2, Math.min(w, h) * 0.008);
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+      <rect x="${pad}" y="${pad}" width="${w - pad * 2}" height="${h - pad * 2}" fill="none" stroke="${stroke}" stroke-width="${sw.toFixed(1)}" opacity="0.9"/>
+    </svg>`;
+  }
+  if (effect === 'editorial-frame') {
+    const l = Math.max(14, Math.min(w, h) * 0.14);
+    const sw = Math.max(2, Math.min(w, h) * 0.012);
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+      <path d="M ${sw} ${l} V ${sw} H ${l}" fill="none" stroke="#FFFFFF" stroke-width="${sw}" opacity="0.88"/>
+      <path d="M ${w - l} ${h - sw} H ${w - sw} V ${h - l}" fill="none" stroke="#FFFFFF" stroke-width="${sw}" opacity="0.88"/>
     </svg>`;
   }
   if (effect === 'hanging') {

@@ -1,0 +1,225 @@
+/**
+ * Smart Aesthetic Layout Engine (Phase 2)
+ * Solves the skinny horizontal row problem by ranking full-canvas preset compositions (1-20 photos)
+ * using aspect-ratio slot assignment, hero prominence, gutter safety, crop loss, DPI & album diversity.
+ */
+
+import type { FreePhotoElement, LayoutPreset, PhotoRecord, PresetCategory, ProjectConfig, Rect } from './types';
+import { LAYOUT_PRESETS, computePresetFramesMm } from './layoutPresets';
+import { makeId } from './units';
+
+export type LayoutStylePreference = 'balanced' | 'hero' | 'editorial' | 'minimal' | 'mosaic' | 'panoramic' | 'full-bleed';
+export type LayoutDensity = 'spacious' | 'balanced' | 'dense';
+
+export interface SmartLayoutOptions {
+  style?: LayoutStylePreference;
+  density?: LayoutDensity;
+  cropTolerance?: number; // 0.1..0.65 (higher allows bolder cover-cropping for tighter full-bleed grids)
+  gutterSafe?: boolean;
+  fullBleedHero?: boolean;
+  recentPresetIds?: string[]; // avoids repeating identical layouts across consecutive spreads
+  marginMm?: number;
+  gapMm?: number;
+  heroPhotoIds?: string[];
+  extraPresets?: LayoutPreset[];
+}
+
+export interface SmartLayoutCandidate {
+  preset: LayoutPreset;
+  score: number;
+  cropLossAvg: number;
+  gutterCrossings: number;
+  fillRatio: number;
+  orderedPhotos: PhotoRecord[];
+  framesMm: Rect[];
+  elements: FreePhotoElement[];
+}
+
+/** Compute relative area lost to cover-cropping when placing photo aspect inside frame aspect */
+export function computeCropLoss(photoAspect: number, frameAspect: number): number {
+  if (!Number.isFinite(photoAspect) || !Number.isFinite(frameAspect) || photoAspect <= 0 || frameAspect <= 0) {
+    return 0;
+  }
+  const ratio = Math.max(photoAspect / frameAspect, frameAspect / photoAspect);
+  return Math.max(0, Math.min(0.95, 1 - 1 / ratio));
+}
+
+/**
+ * Optimal greedy hero + orientation-aware photo-to-slot assignment.
+ * - Highest-prominence photos (favorites, explicit hero IDs, high star ratings) claim the largest frames.
+ * - Remaining photos pair portrait-with-portrait and landscape-with-landscape to minimize crop loss.
+ */
+function assignPhotosToFrames(
+  photos: PhotoRecord[],
+  framesMm: Rect[],
+  heroPhotoIds: Set<string>
+): PhotoRecord[] {
+  if (photos.length <= 1 || framesMm.length <= 1) return photos.slice();
+
+  const slotOrder = framesMm
+    .map((r, idx) => ({ idx, area: r.w * r.h, aspect: r.w / Math.max(1, r.h) }))
+    .sort((a, b) => b.area - a.area);
+
+  const rankedPhotos = photos.slice().sort((a, b) => {
+    const scoreOf = (p: PhotoRecord) =>
+      (heroPhotoIds.has(p.id) ? 100 : 0) +
+      (p.status === 'favorite' ? 40 : p.status === 'keep' ? 15 : 0) +
+      (p.rating || 0) * 6;
+    return scoreOf(b) - scoreOf(a);
+  });
+
+  const pool = rankedPhotos.slice();
+  const result = new Array<PhotoRecord>(framesMm.length);
+
+  for (let s = 0; s < slotOrder.length; s++) {
+    const slot = slotOrder[s];
+    if (!pool.length) break;
+    let bestIdx = 0;
+    let bestCost = Infinity;
+
+    // For largest hero slot, strongly favor top-ranked hero photo while still rejecting extreme crop mismatch
+    const searchLimit = s === 0 && (heroPhotoIds.has(pool[0].id) || pool[0].status === 'favorite') ? Math.min(pool.length, 3) : pool.length;
+    for (let i = 0; i < searchLimit; i++) {
+      const p = pool[i];
+      const loss = computeCropLoss(p.aspectRatio, slot.aspect);
+      const orientMismatch = (p.aspectRatio >= 1) !== (slot.aspect >= 1) ? 0.22 : 0;
+      const rankPenalty = i * 0.015;
+      const cost = loss + orientMismatch + rankPenalty;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestIdx = i;
+      }
+    }
+    result[slot.idx] = pool.splice(bestIdx, 1)[0];
+  }
+
+  return result.filter(Boolean);
+}
+
+function densitySpacing(config: ProjectConfig, density: LayoutDensity, overrideMargin?: number, overrideGap?: number) {
+  const baseM = overrideMargin ?? config.defaultMarginMm ?? 14;
+  const baseG = overrideGap ?? config.defaultGapMm ?? 4;
+  if (density === 'spacious') return { margin: Math.max(12, baseM * 1.35), gap: Math.max(5, baseG * 1.5) };
+  if (density === 'dense') return { margin: Math.max(4, baseM * 0.55), gap: Math.max(2, baseG * 0.65) };
+  return { margin: baseM, gap: baseG };
+}
+
+function matchesStyle(cat: PresetCategory, style: LayoutStylePreference): number {
+  if (style === 'balanced') return 4;
+  if (style === 'hero') return cat === 'hero' ? 14 : cat === 'editorial' ? 8 : 0;
+  if (style === 'editorial') return cat === 'editorial' ? 14 : cat === 'asymmetrical' ? 8 : 0;
+  if (style === 'minimal') return cat === 'editorial' || cat === 'symmetrical' ? 10 : 0;
+  if (style === 'mosaic') return cat === 'mosaic' ? 14 : cat === 'symmetrical' ? 6 : 0;
+  if (style === 'panoramic') return cat === 'panoramic' ? 15 : 0;
+  if (style === 'full-bleed') return cat === 'hero' || cat === 'panoramic' ? 12 : 4;
+  return 0;
+}
+
+/**
+ * Rank all matching layout presets (1–20 photos) for a photo group.
+ * Guarantees rich visual diversity, full-spread canvas utilization, and hero hierarchy.
+ */
+export function rankSmartLayouts(
+  photos: PhotoRecord[],
+  config: ProjectConfig,
+  opts: SmartLayoutOptions = {}
+): SmartLayoutCandidate[] {
+  const count = Math.max(1, Math.min(20, photos.length));
+  const style = opts.style || 'balanced';
+  const density = opts.density || 'balanced';
+  const cropTolerance = opts.cropTolerance ?? 0.38;
+  const gutterSafe = opts.gutterSafe ?? true;
+  const heroSet = new Set(opts.heroPhotoIds || []);
+  const recentSet = new Set((opts.recentPresetIds || []).slice(-3));
+
+  const { margin, gap } = densitySpacing(config, density, opts.marginMm, opts.gapMm);
+  const fullBleed = opts.fullBleedHero && count === 1;
+  const container: Rect = fullBleed
+    ? { x: 0, y: 0, w: config.trimWidthMm, h: config.trimHeightMm }
+    : { x: margin, y: margin, w: Math.max(20, config.trimWidthMm - margin * 2), h: Math.max(20, config.trimHeightMm - margin * 2) };
+
+  const allPresets = [...(opts.extraPresets || []), ...LAYOUT_PRESETS];
+  const exactPool = allPresets.filter((p) => p.photoCount === count);
+  const pool = exactPool.length ? exactPool : allPresets.filter((p) => p.photoCount >= count).slice(0, 8);
+
+  const halfW = config.trimWidthMm / 2;
+  const gHalf = (config.gutterWidthMm || 0) / 2;
+
+  const candidates: SmartLayoutCandidate[] = pool.map((preset) => {
+    const framesMm = computePresetFramesMm(preset, container, fullBleed ? 0 : gap);
+    const ordered = assignPhotosToFrames(photos, framesMm, heroSet);
+
+    let cropSum = 0;
+    let gutterCrossings = 0;
+    let dpiPenalty = 0;
+    let totalFrameArea = 0;
+
+    framesMm.forEach((fr, i) => {
+      totalFrameArea += fr.w * fr.h;
+      const p = ordered[i];
+      if (!p) return;
+      const loss = computeCropLoss(p.aspectRatio, fr.w / Math.max(1, fr.h));
+      cropSum += loss;
+      if (fr.x < halfW + gHalf && fr.x + fr.w > halfW - gHalf && count > 1) {
+        gutterCrossings += 1;
+      }
+      const effDpi = p.widthPx / Math.max(0.2, fr.w / 25.4);
+      if (effDpi < 180) dpiPenalty += 8;
+    });
+
+    const cropLossAvg = ordered.length ? cropSum / ordered.length : 0;
+    const fillRatio = Math.min(1, totalFrameArea / Math.max(1, config.trimWidthMm * config.trimHeightMm));
+
+    let score = 70;
+    score += fillRatio * 24; // Strongly rewards filling the spread (fixes skinny horizontal rows!)
+    score -= Math.max(0, cropLossAvg - cropTolerance * 0.45) * 58;
+    score += matchesStyle(preset.category, style);
+    if (gutterSafe && count > 1) score -= gutterCrossings * 14;
+    score -= dpiPenalty;
+    if (recentSet.has(preset.id)) score -= 18; // Album-wide layout diversity!
+
+    const elements: FreePhotoElement[] = framesMm.map((fr, i) => ({
+      id: makeId('el'),
+      kind: 'photo',
+      photoId: ordered[i]?.id ?? null,
+      slotIndex: i,
+      x: fr.x,
+      y: fr.y,
+      w: fr.w,
+      h: fr.h,
+      rotation: 0,
+      borderWidthMm: 0,
+      borderColor: '#FFFFFF',
+      cornerRadiusMm: 0,
+      crop: null,
+      cropZoom: 1,
+      cropPanX: 0,
+      cropPanY: 0,
+      opacity: 1,
+      visible: true,
+    }));
+
+    return {
+      preset,
+      score: Number(score.toFixed(1)),
+      cropLossAvg: Number(cropLossAvg.toFixed(3)),
+      gutterCrossings,
+      fillRatio: Number(fillRatio.toFixed(3)),
+      orderedPhotos: ordered,
+      framesMm,
+      elements,
+    };
+  });
+
+  return candidates.sort((a, b) => b.score - a.score);
+}
+
+/** Pick the single best layout while preserving album-wide diversity */
+export function selectBestSmartLayout(
+  photos: PhotoRecord[],
+  config: ProjectConfig,
+  opts: SmartLayoutOptions = {}
+): SmartLayoutCandidate | null {
+  const ranked = rankSmartLayouts(photos, config, opts);
+  return ranked[0] || null;
+}

@@ -11,8 +11,35 @@ export type SplitAxis = 'H' | 'V';
 export type DropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
 export type FitMode = 'fill' | 'fit' | 'stretch';
 export type BlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten' | 'soft-light';
-export type MaskShape = 'none' | 'rounded' | 'circle' | 'ellipse' | 'heart' | 'arch' | 'diamond' | 'soft-edge';
-export type PhotoEffectKind = 'none' | 'polaroid' | 'torn-paper' | 'hanging' | 'photo-corners' | 'film-strip' | 'vintage' | 'floating';
+export type MaskShape =
+  | 'none'
+  | 'rounded'
+  | 'circle'
+  | 'ellipse'
+  | 'heart'
+  | 'arch'
+  | 'diamond'
+  | 'hexagon'
+  | 'scalloped'
+  | 'organic'
+  | 'brush'
+  | 'film-edge'
+  | 'feathered'
+  | 'soft-edge';
+export type PhotoEffectKind =
+  | 'none'
+  | 'polaroid'
+  | 'torn-paper'
+  | 'hanging'
+  | 'photo-corners'
+  | 'film-strip'
+  | 'vintage'
+  | 'floating'
+  | 'staggered'
+  | 'double-frame'
+  | 'fine-art-border'
+  | 'soft-fade'
+  | 'editorial-frame';
 export type ShapeKind = 'rect' | 'circle' | 'ellipse' | 'line' | 'divider' | 'frame';
 
 export interface PhotoAdjustments {
@@ -257,6 +284,9 @@ export interface TextElement extends Rect {
   color: string;
   rotation: number;
   lineHeight?: number;
+  letterSpacing?: number; // px / mm tracking
+  strokeColor?: string | null;
+  strokeWidthMm?: number;
   // Pro Studio optional fields
   name?: string;
   visible?: boolean;

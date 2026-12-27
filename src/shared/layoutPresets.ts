@@ -206,6 +206,30 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
   make('14-story-4-5-5', 'Editorial 4 + 5 + 5 (14)', 'editorial', rowBands([{ cols: 4, weight: 1.15 }, { cols: 5 }, { cols: 5 }])),
   make('15-grid-5x3', 'Grand Gallery 5×3 (15)', 'mosaic', grid(5, 3)),
   make('15-hero-left-14', 'Story 5 + 5 + 5 w/ Hero (15)', 'editorial', rowBands([{ cols: 3, weight: 1.35 }, { cols: 6 }, { cols: 6 }])),
+  // ─── 16–20 Photos (10 new collage & grand wedding presets) ────────────────
+  make('16-grid-4x4', 'Grand 4×4 Collage (16)', 'mosaic', grid(4, 4)),
+  make('16-dual-4x2', 'Dual Page 4×2 + 4×2 (16)', 'symmetrical', [
+    ...grid(4, 2).map((fr) => f(fr.x * 0.48, fr.y, fr.w * 0.48, fr.h)),
+    ...grid(4, 2).map((fr) => f(0.52 + fr.x * 0.48, fr.y, fr.w * 0.48, fr.h)),
+  ], WIDE),
+  make('17-hero-left-16', 'Hero Left + 4×4 Mosaic (17)', 'hero', sideHero('left', 0.34, 4, 4), WIDE),
+  make('17-story-5-6-6', 'Story Rows 5 + 6 + 6 (17)', 'editorial', rowBands([{ cols: 5, weight: 1.2 }, { cols: 6 }, { cols: 6 }])),
+  make('18-grid-6x3', 'Panorama Gallery 6×3 (18)', 'panoramic', grid(6, 3), WIDE),
+  make('18-dual-3x3', 'Dual Page 3×3 + 3×3 (18)', 'symmetrical', [
+    ...grid(3, 3).map((fr) => f(fr.x * 0.48, fr.y, fr.w * 0.48, fr.h)),
+    ...grid(3, 3).map((fr) => f(0.52 + fr.x * 0.48, fr.y, fr.w * 0.48, fr.h)),
+  ], WIDE),
+  make('19-center-hero-18', 'Center Hero + 18 Flanks (19)', 'hero', [
+    ...grid(3, 3).map((fr) => f(fr.x * 0.34, fr.y, fr.w * 0.34, fr.h)),
+    f(0.34, 0, 0.32, 1),
+    ...grid(3, 3).map((fr) => f(0.66 + fr.x * 0.34, fr.y, fr.w * 0.34, fr.h)),
+  ], WIDE),
+  make('19-story-4-5-5-5', 'Grand Story 4+5+5+5 (19)', 'mosaic', rowBands([{ cols: 4, weight: 1.2 }, { cols: 5 }, { cols: 5 }, { cols: 5 }])),
+  make('20-grid-5x4', 'Grand 5×4 Showcase (20)', 'mosaic', grid(5, 4)),
+  make('20-dual-5x2', 'Dual Page 5×2 + 5×2 (20)', 'panoramic', [
+    ...grid(5, 2).map((fr) => f(fr.x * 0.48, fr.y, fr.w * 0.48, fr.h)),
+    ...grid(5, 2).map((fr) => f(0.52 + fr.x * 0.48, fr.y, fr.w * 0.48, fr.h)),
+  ], WIDE),
 ];
 
 export const PRESET_TABS: Array<{ id: string; label: string; match: (count: number) => boolean }> = [

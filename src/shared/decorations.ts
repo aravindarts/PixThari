@@ -24,6 +24,14 @@ export const BACKGROUND_GRADIENTS: GradientPreset[] = [
   { id: 'antique-gold', name: 'Antique Gold', spec: { kind: 'linear-gradient', color: '#6E5424', color2: '#2F230E', angle: 140 } },
   { id: 'pearl-fog', name: 'Pearl Fog', spec: { kind: 'linear-gradient', color: '#F7F8FA', color2: '#DDE2E8', angle: 135 } },
   { id: 'terracotta', name: 'Terracotta Dawn', spec: { kind: 'linear-gradient', color: '#F6E6DC', color2: '#D7A98C', angle: 130 } },
+  { id: 'tamil-maroon-gold', name: 'Tamil Heritage', spec: { kind: 'linear-gradient', color: '#5E1721', color2: '#23070B', angle: 145 } },
+  { id: 'temple-saffron', name: 'Temple Saffron', spec: { kind: 'linear-gradient', color: '#FFF3DC', color2: '#E4B86F', angle: 135 } },
+  { id: 'peacock-dusk', name: 'Peacock Dusk', spec: { kind: 'linear-gradient', color: '#0E3A46', color2: '#071B21', angle: 140 } },
+  { id: 'lotus-rose', name: 'Lotus Rose', spec: { kind: 'radial-gradient', color: '#FCE9EE', color2: '#E2B4C2' } },
+  { id: 'vintage-sepia', name: 'Vintage Sepia', spec: { kind: 'linear-gradient', color: '#F5EDE1', color2: '#C7B090', angle: 165 } },
+  { id: 'emerald-velvet', name: 'Emerald Velvet', spec: { kind: 'linear-gradient', color: '#14362D', color2: '#081A15', angle: 135 } },
+  { id: 'sunset-coral', name: 'Sunset Coral', spec: { kind: 'linear-gradient', color: '#FDE8DF', color2: '#E99D82', angle: 125 } },
+  { id: 'arctic-mist', name: 'Arctic Mist', spec: { kind: 'linear-gradient', color: '#F3F7FB', color2: '#CBD8E6', angle: 135 } },
 ];
 
 export interface TexturePreset {
@@ -128,6 +136,93 @@ export const BACKGROUND_TEXTURES: TexturePreset[] = [
         <rect width="${w}" height="${h}" fill="url(#bw1)"/>
         <rect width="${w}" height="${h}" fill="url(#bw2)"/>
       </svg>`,
+  },
+  {
+    id: 'silk',
+    name: 'Kanchipuram Silk',
+    baseColor: '#FAF1E6',
+    accentColor: '#D4A24C',
+    buildSvg: (w, h, base, accent) =>
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+        <defs><pattern id="sk" width="16" height="8" patternUnits="userSpaceOnUse">
+          <path d="M0 4Q4 2 8 4T16 4" fill="none" stroke="${accent}" stroke-width="0.65" opacity="0.24"/>
+        </pattern></defs>
+        <rect width="${w}" height="${h}" fill="${base}"/>
+        <rect width="${w}" height="${h}" fill="url(#sk)"/>
+      </svg>`,
+  },
+  {
+    id: 'canvas',
+    name: 'Fine Art Canvas',
+    baseColor: '#F7F5F0',
+    accentColor: '#CFC7BA',
+    buildSvg: (w, h, base, accent) =>
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+        <defs><pattern id="cv" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect width="4" height="4" fill="${accent}" opacity="0.22"/>
+          <rect x="4" y="4" width="4" height="4" fill="${accent}" opacity="0.16"/>
+        </pattern></defs>
+        <rect width="${w}" height="${h}" fill="${base}"/>
+        <rect width="${w}" height="${h}" fill="url(#cv)"/>
+      </svg>`,
+  },
+  {
+    id: 'parchment',
+    name: 'Vintage Parchment',
+    baseColor: '#F3EADF',
+    accentColor: '#B59B78',
+    buildSvg: (w, h, base, accent) =>
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+        <defs><radialGradient id="pg" cx="50%" cy="50%" r="72%">
+          <stop offset="55%" stop-color="${base}" stop-opacity="0"/>
+          <stop offset="100%" stop-color="${accent}" stop-opacity="0.38"/>
+        </radialGradient></defs>
+        <rect width="${w}" height="${h}" fill="${base}"/>
+        <rect width="${w}" height="${h}" fill="url(#pg)"/>
+      </svg>`,
+  },
+  {
+    id: 'marble',
+    name: 'Soft Marble',
+    baseColor: '#F8F9FA',
+    accentColor: '#C9CFD6',
+    buildSvg: (w, h, base, accent) =>
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+        <rect width="${w}" height="${h}" fill="${base}"/>
+        <path d="M0 ${h * 0.25}Q${w * 0.25} ${h * 0.1} ${w * 0.52} ${h * 0.34}T${w} ${h * 0.18}" fill="none" stroke="${accent}" stroke-width="2.5" opacity="0.4"/>
+        <path d="M0 ${h * 0.72}Q${w * 0.34} ${h * 0.54} ${w * 0.65} ${h * 0.8}T${w} ${h * 0.64}" fill="none" stroke="${accent}" stroke-width="1.8" opacity="0.32"/>
+      </svg>`,
+  },
+  {
+    id: 'gold-foil',
+    name: 'Gold Foil Fleck',
+    baseColor: '#191612',
+    accentColor: '#D4A24C',
+    buildSvg: (w, h, base, accent) => {
+      const flecks: string[] = [];
+      for (let i = 0; i < 42; i++) {
+        const x = ((i * 157 + 19) % 100) / 100 * w;
+        const y = ((i * 97 + 13) % 100) / 100 * h;
+        const sz = 2 + (i % 5);
+        flecks.push(`<polygon points="${x},${y} ${x + sz},${y + 1} ${x + sz * 0.6},${y + sz} ${x - 1},${y + sz * 0.7}" fill="${accent}" opacity="${(0.18 + (i % 5) * 0.08).toFixed(2)}"/>`);
+      }
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="${base}"/>${flecks.join('')}</svg>`;
+    },
+  },
+  {
+    id: 'film-grain',
+    name: 'Analog Film Grain',
+    baseColor: '#18181B',
+    accentColor: '#E4E4E7',
+    buildSvg: (w, h, base, accent) => {
+      const dots: string[] = [];
+      for (let i = 0; i < 90; i++) {
+        const x = ((i * 83 + 11) % 100) / 100 * w;
+        const y = ((i * 67 + 7) % 100) / 100 * h;
+        dots.push(`<circle cx="${x.toFixed(0)}" cy="${y.toFixed(0)}" r="${(0.6 + (i % 3) * 0.4).toFixed(1)}" fill="${accent}" opacity="0.08"/>`);
+      }
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="${base}"/>${dots.join('')}</svg>`;
+    },
   },
 ];
 
@@ -236,6 +331,54 @@ export const DECORATION_ASSETS: DecorationAsset[] = [
     defaultTint: '#3A322C',
     aspect: 3.4,
     svgMarkup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 100" fill="none" stroke="currentColor" stroke-width="2"><path d="M56 26h228v48H56z"/><path d="M56 42H18l16 18-16 18h38"/><path d="M284 42h38l-16 18 16 18h-38"/></svg>`,
+  },
+  {
+    id: 'deco-mandala',
+    name: 'Sacred Mandala',
+    category: 'floral',
+    defaultTint: '#D4A24C',
+    aspect: 1,
+    svgMarkup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="60" cy="60" r="14"/><circle cx="60" cy="60" r="28" stroke-dasharray="3 3"/><circle cx="60" cy="60" r="44"/><path d="M60 12c10 14 10 24 0 34-10-10-10-20 0-34zM60 108c10-14 10-24 0-34-10 10-10 20 0 34zM12 60c14 10 24 10 34 0-10-10-20-10-34 0zM108 60c-14 10-24 10-34 0 10-10 20-10 34 0z"/><path d="M26 26c14 4 20 10 24 24-14-4-20-10-24-24zM94 26c-4 14-10 20-24 24 4-14 10-20 24-24zM26 94c4-14 10-20 24-24-4 14-10 20-24 24zM94 94c-14-4-20-10-24-24 14 4 20 10 24 24z"/></svg>`,
+  },
+  {
+    id: 'deco-kolam',
+    name: 'Tamil Kolam',
+    category: 'wedding',
+    defaultTint: '#E5D3B3',
+    aspect: 1,
+    svgMarkup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="2"><path d="M60 14c18 18 28 18 46 46-18 28-28 28-46 46-18-18-28-18-46-46 18-28 28-28 46-46z"/><path d="M60 30c12 12 18 12 30 30-12 18-18 18-30 30-12-12-18-12-30-30 12-18 18-18 30-30z"/><circle cx="60" cy="60" r="5" fill="currentColor"/><circle cx="60" cy="40" r="2.2" fill="currentColor"/><circle cx="60" cy="80" r="2.2" fill="currentColor"/><circle cx="40" cy="60" r="2.2" fill="currentColor"/><circle cx="80" cy="60" r="2.2" fill="currentColor"/></svg>`,
+  },
+  {
+    id: 'deco-paisley',
+    name: 'Royal Paisley',
+    category: 'floral',
+    defaultTint: '#C8A054',
+    aspect: 0.78,
+    svgMarkup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 116" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M46 106c-22 0-34-16-34-36 0-28 28-46 40-60 2 16 14 26 20 42 8 24-2 54-26 54z"/><circle cx="46" cy="74" r="11"/><circle cx="46" cy="74" r="4" fill="currentColor"/></svg>`,
+  },
+  {
+    id: 'deco-indian-lamp',
+    name: 'Traditional Vilakku',
+    category: 'wedding',
+    defaultTint: '#D4A24C',
+    aspect: 0.65,
+    svgMarkup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 124" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M40 10c6 10 6 18 0 24-6-6-6-14 0-24z" fill="currentColor"/><path d="M16 42h48c-2 10-12 16-24 16S18 52 16 42z"/><path d="M40 58v44"/><path d="M24 106h32l4 8H20l4-8z"/><circle cx="40" cy="78" r="5"/></svg>`,
+  },
+  {
+    id: 'deco-botanical-corner',
+    name: 'Botanical Corner',
+    category: 'floral',
+    defaultTint: '#6F856B',
+    aspect: 1,
+    svgMarkup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 104C18 58 58 18 104 16"/><path d="M28 68c-14-4-16-20-4-24 6 10 6 18 4 24z" fill="currentColor" opacity="0.65"/><path d="M48 44c-4-14 8-22 18-14-4 10-10 14-18 14z" fill="currentColor" opacity="0.65"/><path d="M68 28c4-14 20-16 24-4-10 6-18 6-24 4z" fill="currentColor" opacity="0.65"/><circle cx="16" cy="104" r="3" fill="currentColor"/></svg>`,
+  },
+  {
+    id: 'deco-art-deco-frame',
+    name: 'Art Deco Border',
+    category: 'frame',
+    defaultTint: '#D4A24C',
+    aspect: 1.5,
+    svgMarkup: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 100" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="6" width="138" height="88"/><rect x="14" y="14" width="122" height="72" stroke-width="0.9"/><path d="M6 22h16V6M128 6v16h16M6 78h16v16M128 94V78h16"/></svg>`,
   },
 ];
 
