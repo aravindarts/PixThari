@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Build & packaging outputs
+dist/
+dist-electron/
+release/
+out/
+
+# Local album projects, SQLite databases & personal photos
+*.albumproj/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+demo-originals/
+cache/
+backups/
+projects-registry.json
+pixthari-registry.json
+
+# Private research notes (keep local only, never publish)
+docs/REA.md
+
+# Environment & credentials
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

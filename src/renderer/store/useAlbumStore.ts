@@ -1,0 +1,1360 @@
+import { create } from 'zustand';
+import type {
+  DropZone,
+  EditorMode,
+  FreePhotoElement,
+  LayoutPreset,
+  PhotoRecord,
+  ProjectState,
+  ProjectSummary,
+  SpreadRecord,
+  SpreadVariant,
+  StyleMode,
+  TextElement,
+} from '../../shared/types';
+import { CHAPTER_COLORS, TEXT_PRESETS, clamp, makeId } from '../../shared/units';
+import {
+  allocateChapterSpreads,
+  collectLeafIds,
+  getPlacedPhotoIds,
+  getSpreadContentBoxes,
+  insertLeafNear,
+  partitionChapterPhotos,
+  removeLeaf,
+  replaceLeaf,
+  resolveVariantElements,
+  scoreLayout,
+  selectBestLayout,
+  solveTree,
+  swapLeaves,
+  treeArchetype,
+} from '../../shared/layoutEngine';
+import { LAYOUT_PRESETS, PRESET_TABS, computePresetFramesMm, getPresetById } from '../../shared/layoutPresets';
+
+export type AppView = 'dashboard' | 'selection' | 'editor';
+export type LeftTab = 'chapters' | 'photos';
+export type RightTab = 'style' | 'element' | 'versions';
+export type PoolFilter = 'unused' | 'used' | 'all';
+export type ToastItem = { id: string; message: string; kind: 'info' | 'ok' | 'err' };
+export type ModalState =
+  | null
+  | { kind: 'newProject' }
+  | { kind: 'autoGen' }
+  | { kind: 'export' }
+  | { kind: 'about' }
+  | { kind: 'confirmDeleteProject'; projectId: string; projectName: string }
+  | { kind: 'renameProject'; projectId: string; projectName: string }
+  | { kind: 'confirmDeleteSpread'; spreadId: string; spreadLabel: string }
+  | { kind: 'addChapter' };
+
+interface HistoryEntry {
+  label: string;
+  before: string;
+  after: string;
+  coalesceKey?: string;
+  ts: number;
+}
+
+interface AlbumStoreState {
+  theme: 'dark' | 'light';
+  view: AppView;
+  projects: ProjectSummary[];
+  project: ProjectState | null;
+  activeSpreadId: string | null;
+  activeChapterFilter: string | null;
+  leftTab: LeftTab;
+  rightTab: RightTab;
+  poolFilter: PoolFilter;
+  selectedElId: string | null;
+  selectedPhotoId: string | null;
+  showBleed: boolean;
+  showSafe: boolean;
+  showGutter: boolean;
+  showMargins: boolean;
+  workspaceOpen: boolean;
+  previewOpen: boolean;
+  presetsOpen: boolean;
+  presetsTab: string;
+  presetsFocusIdx: number;
+  presetsPage: number;
+  modal: ModalState;
+  toasts: ToastItem[];
+  undoStack: HistoryEntry[];
+  redoStack: HistoryEntry[];
+  busyMessage: string | null;
+  busyProgress: { current: number; total: number; filename: string; skipped: number; cancellable: boolean } | null;
+
+  toast: (message: string, kind?: ToastItem['kind']) => void;
+  dismissToast: (id: string) => void;
+  toggleTheme: () => void;
+  setView: (view: AppView) => void;
+  setLeftTab: (tab: LeftTab) => void;
+  setRightTab: (tab: RightTab) => void;
+  setPoolFilter: (f: PoolFilter) => void;
+  setActiveChapterFilter: (id: string | null) => void;
+  setActiveSpread: (id: string | null) => void;
+  selectElement: (elId: string | null, photoId?: string | null) => void;
+  toggleGuide: (kind: 'bleed' | 'safe' | 'gutter' | 'margins') => void;
+  setModal: (m: ModalState) => void;
+  setWorkspaceOpen: (open: boolean) => void;
+  setPreviewOpen: (open: boolean) => void;
+  setPresetsOpen: (open: boolean) => void;
+  setPresetsTab: (tab: string) => void;
+  setPresetsFocusIdx: (idx: number) => void;
+  setPresetsPage: (page: number) => void;
+  togglePresetsDropdown: () => void;
+  openPresetsForActiveSpread: () => void;
+
+  // IPC Project Lifecycle
+  loadProjects: () => Promise<void>;
+  createProject: (input: {
+    name: string;
+    presetId: string;
+    targetSpreads: number;
+    dpi: number;
+    custom?: {
+      unit: 'in' | 'cm' | 'mm';
+      trimWidthMm: number;
+      trimHeightMm: number;
+      bleedMm: number;
+      gutterWidthMm: number;
+      safeMarginMm: number;
+    };
+  }) => Promise<void>;
+  createDemoProject: () => Promise<void>;
+  openProject: (id: string) => Promise<void>;
+  closeProject: () => void;
+  deleteProject: (id: string) => Promise<void>;
+  duplicateProject: (id: string) => Promise<void>;
+  renameProject: (id: string, name: string) => Promise<void>;
+  backupProject: (id: string) => Promise<void>;
+
+  // Photos
+  importPhotos: () => Promise<void>;
+  updatePhoto: (photoId: string, patch: Partial<PhotoRecord>) => Promise<void>;
+  scanDuplicates: () => Promise<void>;
+  applySuggestedChapters: (groups: Array<{ name: string; photoIds: string[] }>) => void;
+
+  // Undo / Redo & Mutations
+  mutate: (label: string, fn: (draft: ProjectState) => void, coalesceKey?: string) => void;
+  undo: () => void;
+  redo: () => void;
+
+  // Editor Operations
+  autoGenerate: (opts: { targetSpreads: number; maxPerSpread: number; onlyShortlisted: boolean; preventCreaseOverlap?: boolean }) => void;
+  shuffleActiveSpread: () => void;
+  toggleEditorMode: (mode: EditorMode) => void;
+  applyGlobalStyleMode: (mode: StyleMode) => void;
+  applyGlobalSheetSplit: (split: boolean) => void;
+  addPhotoToActiveSpread: (photo: PhotoRecord, targetPhotoId?: string | null, zone?: DropZone) => void;
+  swapOrReorderActiveSpread: (sourcePhotoId: string, targetPhotoId: string, zone: DropZone) => void;
+  removeSelectedElement: () => void;
+  addTextBox: (presetKey: 'title' | 'caption' | 'quote') => void;
+  addSpread: (kind?: 'spread' | 'blank') => void;
+  deleteSpread: (spreadId: string) => void;
+  selectOrCreateVariant: (idx: number) => void;
+  toggleSpreadLock: (spreadId: string) => void;
+  applyLayoutPreset: (preset: LayoutPreset, opts?: { silent?: boolean }) => void;
+  cyclePreset: (delta: 1 | -1) => void;
+  mirrorActiveLayout: (axis: 'horizontal' | 'vertical') => void;
+  reflowActivePresetMarginsOrGap: () => void;
+  clearOrRemoveSelectedElement: () => void;
+  swapFramePhotos: (elIdA: string, elIdB: string) => void;
+  setSheetSplit: (split: boolean) => void;
+  createSnapshot: (name: string) => Promise<void>;
+  restoreSpreadFromSnapshot: (snapshotId: string, spreadId: string) => Promise<void>;
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function schedulePersist(project: ProjectState | null): void {
+  if (!project) return;
+  if (saveTimer) clearTimeout(saveTimer);
+  const snapshot = {
+    id: project.id,
+    config: project.config,
+    chapters: project.chapters,
+    spreads: project.spreads,
+  };
+  saveTimer = setTimeout(() => {
+    window.albumApi.saveState(snapshot.id, snapshot.config, snapshot.chapters, snapshot.spreads).catch((err) => {
+      console.error('Persist failed:', err);
+    });
+  }, 160);
+}
+
+function makeVariant(cfg: ProjectState['config'], index = 0): SpreadVariant {
+  const m = cfg.defaultMarginMm;
+  return {
+    id: makeId('var'),
+    variantIndex: index,
+    label: `V${index + 1}`,
+    editorMode: 'reactive',
+    styleMode: cfg.defaultStyleMode,
+    sheetSplit: true,
+    marginsLinked: true,
+    margins: {
+      full: { top: m, right: m, bottom: m, left: m },
+      left: { top: m, right: Math.max(m, 12), bottom: m, left: m },
+      right: { top: m, right: m, bottom: m, left: Math.max(m, 12) },
+    },
+    gapMm: cfg.defaultGapMm,
+    bgHex: cfg.defaultBgHex,
+    shuffleSeed: 0,
+    trees: { full: null, left: null, right: null },
+    elements: [],
+    photoStyles: {},
+    layoutScore: null,
+    revision: 1,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function makeSpread(cfg: ProjectState['config'], chapterId: string | null, kind: 'spread' | 'blank' = 'spread'): SpreadRecord {
+  return {
+    id: makeId('sp'),
+    chapterId,
+    sortOrder: 0,
+    kind,
+    activeVariant: 0,
+    isLocked: false,
+    variants: [makeVariant(cfg, 0)],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function getActiveSpread(state: Pick<AlbumStoreState, 'project' | 'activeSpreadId'>): SpreadRecord | null {
+  if (!state.project) return null;
+  return state.project.spreads.find((s) => s.id === state.activeSpreadId) || state.project.spreads[0] || null;
+}
+
+export function getActiveVariant(spread: SpreadRecord | null): SpreadVariant | null {
+  if (!spread) return null;
+  return spread.variants[clamp(spread.activeVariant, 0, spread.variants.length - 1)] || spread.variants[0] || null;
+}
+
+function recomputeScore(project: ProjectState, spread: SpreadRecord): void {
+  const v = getActiveVariant(spread);
+  if (!v || v.editorMode === 'free') return;
+  const boxes = getSpreadContentBoxes(project.config, v);
+  const map = new Map(project.photos.map((p) => [p.id, p]));
+  if (v.sheetSplit) {
+    let total = 0;
+    let count = 0;
+    if (v.trees.left && boxes.left) {
+      total += scoreLayout(solveTree(v.trees.left, boxes.left, v.gapMm), map, boxes.left, { sheetSplit: true, dpi: project.config.defaultDpi }).total;
+      count += 1;
+    }
+    if (v.trees.right && boxes.right) {
+      total += scoreLayout(solveTree(v.trees.right, boxes.right, v.gapMm), map, boxes.right, { sheetSplit: true, dpi: project.config.defaultDpi }).total;
+      count += 1;
+    }
+    v.layoutScore = count ? { total: Number((total / count).toFixed(1)), fill: 0, balance: 0, prominence: 0, gutter: 100, variety: 100, penalty: 0 } : null;
+    return;
+  }
+  if (!v.trees.full || !boxes.full) { v.layoutScore = null; return; }
+  v.layoutScore = scoreLayout(solveTree(v.trees.full, boxes.full, v.gapMm), map, boxes.full, {
+    sheetSplit: false,
+    gutterX: project.config.trimWidthMm / 2,
+    gutterWidth: project.config.gutterWidthMm,
+    dpi: project.config.defaultDpi,
+    archetype: treeArchetype(v.trees.full),
+  });
+}
+
+function serializeMutable(p: ProjectState, activeSpreadId: string | null): string {
+  return JSON.stringify({ config: p.config, chapters: p.chapters, spreads: p.spreads, activeSpreadId });
+}
+
+export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
+  theme: 'dark',
+  view: 'dashboard',
+  projects: [],
+  project: null,
+  activeSpreadId: null,
+  activeChapterFilter: null,
+  leftTab: 'chapters',
+  rightTab: 'style',
+  poolFilter: 'unused',
+  selectedElId: null,
+  selectedPhotoId: null,
+  showBleed: true,
+  showSafe: true,
+  showGutter: true,
+  showMargins: false,
+  workspaceOpen: false,
+  previewOpen: false,
+  presetsOpen: false,
+  presetsTab: 'all',
+  presetsFocusIdx: 0,
+  presetsPage: 0,
+  modal: null,
+  toasts: [],
+  undoStack: [],
+  redoStack: [],
+  busyMessage: null,
+  busyProgress: null,
+
+  toast: (message, kind = 'info') => {
+    const id = makeId('toast');
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, message, kind }] }));
+    setTimeout(() => get().dismissToast(id), 3200);
+  },
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  toggleTheme: () => {
+    const next = get().theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.classList.toggle('light', next === 'light');
+    document.documentElement.classList.toggle('dark', next === 'dark');
+    set({ theme: next });
+  },
+  setView: (view) => set({ view }),
+  setLeftTab: (leftTab) => set({ leftTab }),
+  setRightTab: (rightTab) => set({ rightTab }),
+  setPoolFilter: (poolFilter) => set({ poolFilter }),
+  setActiveChapterFilter: (activeChapterFilter) => set({ activeChapterFilter }),
+  setActiveSpread: (id) => set({ activeSpreadId: id, selectedElId: null, selectedPhotoId: null }),
+  selectElement: (selectedElId, selectedPhotoId = null) =>
+    set({ selectedElId, selectedPhotoId, rightTab: selectedElId || selectedPhotoId ? 'element' : get().rightTab }),
+  toggleGuide: (kind) =>
+    set((s) => {
+      if (kind === 'bleed') return { showBleed: !s.showBleed };
+      if (kind === 'safe') return { showSafe: !s.showSafe };
+      if (kind === 'gutter') return { showGutter: !s.showGutter };
+      return { showMargins: !s.showMargins };
+    }),
+  setModal: (modal) => set({ modal }),
+  setWorkspaceOpen: (workspaceOpen) => set({ workspaceOpen }),
+  setPreviewOpen: (previewOpen) => set({ previewOpen }),
+  setPresetsOpen: (presetsOpen) => set((s) => ({ presetsOpen, presetsFocusIdx: presetsOpen ? s.presetsFocusIdx : 0 })),
+  setPresetsTab: (presetsTab) => set({ presetsTab, presetsFocusIdx: 0, presetsPage: 0 }),
+  setPresetsFocusIdx: (presetsFocusIdx) => set({ presetsFocusIdx }),
+  setPresetsPage: (presetsPage) => set({ presetsPage, presetsFocusIdx: 0 }),
+  togglePresetsDropdown: () => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked) {
+      get().toast('Unlock spread to change layout presets', 'info');
+      return;
+    }
+    set((s) => ({ presetsOpen: !s.presetsOpen, presetsFocusIdx: 0 }));
+  },
+  openPresetsForActiveSpread: () => {
+    const sp = getActiveSpread(get());
+    const v = getActiveVariant(sp);
+    if (!sp || !v || sp.isLocked) {
+      get().toast('Unlock spread to change layout presets', 'info');
+      return;
+    }
+    const count = getPlacedPhotoIds(v).length;
+    const tab = count <= 0 ? 'all' : count >= 8 ? '8+' : String(count);
+    set({ presetsOpen: true, presetsTab: tab, presetsFocusIdx: 0, presetsPage: 0 });
+    get().toast(`Filtered layouts for ${count} photo${count === 1 ? '' : 's'}`, 'info');
+  },
+
+  loadProjects: async () => {
+    const projects = await window.albumApi.listProjects();
+    set({ projects });
+  },
+
+  createProject: async (input) => {
+    const proj = await window.albumApi.createProject(input);
+    set({
+      project: proj,
+      activeSpreadId: proj.spreads[0]?.id ?? null,
+      view: 'selection',
+      modal: null,
+      undoStack: [],
+      redoStack: [],
+    });
+    await get().loadProjects();
+    get().toast(`Created "${proj.config.name}"`, 'ok');
+  },
+
+  createDemoProject: async () => {
+    set({ busyMessage: 'Generating 16 editorial wedding originals with Sharp…' });
+    try {
+      const proj = await window.albumApi.createDemoProject();
+      set({
+        project: proj,
+        activeSpreadId: null,
+        view: 'editor',
+        undoStack: [],
+        redoStack: [],
+        busyMessage: null,
+      });
+      await get().loadProjects();
+      get().autoGenerate({ targetSpreads: 6, maxPerSpread: 4, onlyShortlisted: false });
+      await get().createSnapshot('Initial Auto Draft');
+    } catch (err) {
+      set({ busyMessage: null });
+      get().toast(`Demo creation failed: ${String(err)}`, 'err');
+    }
+  },
+
+  openProject: async (id) => {
+    const proj = await window.albumApi.openProject(id);
+    set({
+      project: proj,
+      activeSpreadId: proj.spreads[0]?.id ?? null,
+      selectedElId: null,
+      selectedPhotoId: null,
+      undoStack: [],
+      redoStack: [],
+      view: proj.spreads.some((s) => getPlacedPhotoIds(s.variants[s.activeVariant] || s.variants[0]).length > 0) ? 'editor' : 'selection',
+    });
+  },
+
+  closeProject: () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    set({ project: null, view: 'dashboard', activeSpreadId: null, selectedElId: null, selectedPhotoId: null });
+    get().loadProjects();
+  },
+
+  deleteProject: async (id) => {
+    try {
+      if (saveTimer && get().project?.id === id) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      await window.albumApi.deleteProject(id);
+      if (get().project?.id === id) {
+        set({ project: null, view: 'dashboard', activeSpreadId: null });
+      }
+      set((s) => ({ projects: s.projects.filter((p) => p.id !== id), modal: null }));
+      await get().loadProjects();
+      get().toast('Project deleted', 'ok');
+    } catch (err) {
+      get().toast(`Could not delete project: ${String(err)}`, 'err');
+    }
+  },
+
+  duplicateProject: async (id) => {
+    await window.albumApi.duplicateProject(id);
+    await get().loadProjects();
+    get().toast('Project duplicated', 'ok');
+  },
+
+  renameProject: async (id, name) => {
+    await window.albumApi.renameProject(id, name);
+    await get().loadProjects();
+    get().toast('Project renamed', 'ok');
+  },
+
+  backupProject: async (id) => {
+    const dest = await window.albumApi.backupProject(id);
+    get().toast(`SQLite backup saved: ${dest.split(/[/\\]/).pop()}`, 'ok');
+  },
+
+  importPhotos: async () => {
+    const proj = get().project;
+    if (!proj) return;
+    const unsubscribe = window.albumApi.onImportProgress((ev) => {
+      set({
+        busyMessage: 'Importing originals & generating Sharp thumbnails…',
+        busyProgress: {
+          current: ev.current,
+          total: ev.total,
+          filename: ev.filename,
+          skipped: ev.skipped,
+          cancellable: true,
+        },
+      });
+    });
+    try {
+      const { added, skipped, cancelled } = await window.albumApi.importPhotos(proj.id, get().activeChapterFilter);
+      if (added.length) {
+        set((s) => ({
+          project: s.project ? { ...s.project, photos: [...s.project.photos, ...added] } : null,
+          busyMessage: null,
+          busyProgress: null,
+        }));
+        const extra = skipped ? ` (${skipped} skipped)` : '';
+        get().toast(
+          cancelled
+            ? `Import cancelled — kept ${added.length} photo(s)${extra}`
+            : `Imported ${added.length} photo(s)${extra}`,
+          cancelled ? 'info' : 'ok'
+        );
+      } else {
+        set({ busyMessage: null, busyProgress: null });
+        if (skipped) get().toast(`Skipped ${skipped} unreadable file(s)`, 'err');
+      }
+    } catch (err) {
+      set({ busyMessage: null, busyProgress: null });
+      get().toast(`Import failed: ${String(err)}`, 'err');
+    } finally {
+      unsubscribe();
+    }
+  },
+
+  updatePhoto: async (photoId, patch) => {
+    const proj = get().project;
+    if (!proj) return;
+    await window.albumApi.updatePhoto(proj.id, photoId, patch);
+    set((s) => ({
+      project: s.project
+        ? { ...s.project, photos: s.project.photos.map((p) => (p.id === photoId ? { ...p, ...patch } : p)) }
+        : null,
+    }));
+  },
+
+  scanDuplicates: async () => {
+    const proj = get().project;
+    if (!proj) return;
+    const res = await window.albumApi.scanDuplicates(proj.id);
+    set((s) => ({ project: s.project ? { ...s.project, photos: res.photos } : null }));
+    get().toast(`Found ${res.groupCount} perceptual duplicate group(s)`, 'ok');
+  },
+
+  applySuggestedChapters: (groups) => {
+    get().mutate('Auto-Suggest Chapters', (draft) => {
+      draft.chapters = groups.map((g, i) => ({
+        id: makeId('ch'),
+        name: g.name,
+        colorHex: CHAPTER_COLORS[i % CHAPTER_COLORS.length],
+        sortOrder: i,
+        targetSpreads: null,
+        isLocked: false,
+      }));
+      groups.forEach((g, i) => {
+        const cid = draft.chapters[i].id;
+        for (const pid of g.photoIds) {
+          const ph = draft.photos.find((p) => p.id === pid);
+          if (ph) {
+            ph.chapterId = cid;
+            window.albumApi.updatePhoto(draft.id, pid, { chapterId: cid });
+          }
+        }
+      });
+    });
+    get().toast(`Created ${groups.length} chapters from capture timestamps`, 'ok');
+  },
+
+  mutate: (label, fn, coalesceKey) => {
+    const cur = get().project;
+    if (!cur) return;
+    const before = serializeMutable(cur, get().activeSpreadId);
+    const draft: ProjectState = JSON.parse(JSON.stringify(cur));
+    fn(draft);
+    const nextActive = draft.spreads.some((s) => s.id === get().activeSpreadId)
+      ? get().activeSpreadId
+      : (draft.spreads[0]?.id ?? null);
+    const after = serializeMutable(draft, nextActive);
+    if (before === after) return;
+    const now = Date.now();
+    set((s) => {
+      const top = s.undoStack[s.undoStack.length - 1];
+      // Coalesce continuous slider/drag mutations into ONE undo step within 700ms
+      if (coalesceKey && top && top.coalesceKey === coalesceKey && now - top.ts < 700) {
+        const merged: HistoryEntry = { ...top, after, ts: now };
+        return {
+          project: draft,
+          activeSpreadId: nextActive,
+          undoStack: [...s.undoStack.slice(0, -1), merged],
+          redoStack: [],
+        };
+      }
+      return {
+        project: draft,
+        activeSpreadId: nextActive,
+        undoStack: [...s.undoStack.slice(-59), { label, before, after, coalesceKey, ts: now }],
+        redoStack: [],
+      };
+    });
+    schedulePersist(draft);
+  },
+
+  undo: () => {
+    const stack = get().undoStack;
+    const cur = get().project;
+    if (!stack.length || !cur) return;
+    const entry = stack[stack.length - 1];
+    const data = JSON.parse(entry.before);
+    const restored: ProjectState = { ...cur, config: data.config, chapters: data.chapters, spreads: data.spreads };
+    set((s) => ({
+      project: restored,
+      activeSpreadId: data.activeSpreadId,
+      undoStack: s.undoStack.slice(0, -1),
+      redoStack: [...s.redoStack, entry],
+    }));
+    schedulePersist(restored);
+    get().toast(`Undid: ${entry.label}`, 'info');
+  },
+
+  redo: () => {
+    const stack = get().redoStack;
+    const cur = get().project;
+    if (!stack.length || !cur) return;
+    const entry = stack[stack.length - 1];
+    const data = JSON.parse(entry.after);
+    const restored: ProjectState = { ...cur, config: data.config, chapters: data.chapters, spreads: data.spreads };
+    set((s) => ({
+      project: restored,
+      activeSpreadId: data.activeSpreadId,
+      redoStack: s.redoStack.slice(0, -1),
+      undoStack: [...s.undoStack, entry],
+    }));
+    schedulePersist(restored);
+    get().toast(`Redid: ${entry.label}`, 'info');
+  },
+
+  autoGenerate: ({ targetSpreads, maxPerSpread, onlyShortlisted, preventCreaseOverlap = true }) => {
+    const t0 = performance.now();
+    get().mutate('Auto-Generate Album', (draft) => {
+      const cfg = draft.config;
+      const lockedChapters = new Set(draft.chapters.filter((c) => c.isLocked).map((c) => c.id));
+      const keptLocked = draft.spreads.filter(
+        (s) => s.isLocked || s.kind === 'blank' || (s.chapterId && lockedChapters.has(s.chapterId))
+      );
+      const lockedPhotos = new Set<string>();
+      for (const sp of keptLocked) {
+        const v = getActiveVariant(sp);
+        if (v) for (const id of getPlacedPhotoIds(v)) lockedPhotos.add(id);
+      }
+
+      const pool = draft.photos.filter((p) => {
+        if (lockedPhotos.has(p.id)) return false;
+        return onlyShortlisted ? p.status === 'keep' || p.status === 'favorite' : p.status !== 'reject';
+      });
+      if (!pool.length) return;
+
+      if (!draft.chapters.length) {
+        draft.chapters.push({ id: makeId('ch'), name: 'Wedding Story', colorHex: CHAPTER_COLORS[0], sortOrder: 0, targetSpreads: null, isLocked: false });
+      }
+      const unlockedCh = draft.chapters.filter((c) => !c.isLocked);
+      const byCh = new Map<string, PhotoRecord[]>();
+      for (const c of unlockedCh) byCh.set(c.id, []);
+      for (const p of pool) {
+        const target = p.chapterId && byCh.has(p.chapterId) ? p.chapterId : unlockedCh[0]?.id;
+        if (target && byCh.has(target)) byCh.get(target)!.push(p);
+      }
+      for (const arr of byCh.values()) arr.sort((a, b) => (a.capturedAt || a.filename).localeCompare(b.capturedAt || b.filename));
+
+      const counts = new Map([...byCh.entries()].map(([id, arr]) => [id, arr.length]));
+      const alloc = allocateChapterSpreads(unlockedCh, counts, Math.max(1, targetSpreads - keptLocked.length), maxPerSpread);
+
+      const newSpreads: SpreadRecord[] = [];
+      const baseV = makeVariant(cfg, 0);
+      baseV.sheetSplit = preventCreaseOverlap;
+      const baseBoxes = getSpreadContentBoxes(cfg, baseV);
+      const evalBox = baseBoxes.full || baseBoxes.left!;
+      let prevArch: string | null = null;
+
+      for (const ch of draft.chapters) {
+        if (ch.isLocked) {
+          newSpreads.push(...draft.spreads.filter((s) => s.chapterId === ch.id));
+          continue;
+        }
+        const chPhotos = byCh.get(ch.id) || [];
+        const k = alloc.get(ch.id) || 0;
+        if (!chPhotos.length || !k) continue;
+
+        const slices = partitionChapterPhotos(chPhotos, k, evalBox, baseV.gapMm, {
+          maxPhotosPerSpread: maxPerSpread,
+          gutterX: cfg.trimWidthMm / 2,
+          gutterWidth: cfg.gutterWidthMm,
+          dpi: cfg.defaultDpi,
+        });
+
+        for (const slice of slices) {
+          const sp = makeSpread(cfg, ch.id);
+          const v = sp.variants[0];
+          v.sheetSplit = preventCreaseOverlap;
+          const boxes = getSpreadContentBoxes(cfg, v);
+
+          if (preventCreaseOverlap && boxes.left && boxes.right) {
+            if (slice.length === 1) {
+              // Single photo sits cleanly on the left page (never split across fold)
+              const pick = selectBestLayout(slice, boxes.left, v.gapMm, { sheetSplit: true, dpi: cfg.defaultDpi });
+              v.trees = { full: null, left: pick.tree, right: null };
+              v.layoutScore = pick.score;
+            } else {
+              // Try balanced splits (e.g. 1+2 vs 2+1 for 3 photos) and pick the higher combined score
+              const c1 = Math.ceil(slice.length / 2);
+              const c2 = Math.floor(slice.length / 2);
+              const candidates = c1 === c2 ? [c1] : [c1, c2];
+              let bestPair: { left: ReturnType<typeof selectBestLayout>; right: ReturnType<typeof selectBestLayout>; total: number } | null = null;
+              for (const cut of candidates) {
+                const lRes = selectBestLayout(slice.slice(0, cut), boxes.left, v.gapMm, { preserveOrder: true, sheetSplit: true, dpi: cfg.defaultDpi });
+                const rRes = selectBestLayout(slice.slice(cut), boxes.right, v.gapMm, { preserveOrder: true, sheetSplit: true, dpi: cfg.defaultDpi });
+                const total = (lRes.score.total + rRes.score.total) / 2;
+                if (!bestPair || total > bestPair.total) bestPair = { left: lRes, right: rRes, total };
+              }
+              v.trees = { full: null, left: bestPair!.left.tree, right: bestPair!.right.tree };
+              v.layoutScore = {
+                total: Number(bestPair!.total.toFixed(1)),
+                fill: Number(((bestPair!.left.score.fill + bestPair!.right.score.fill) / 2).toFixed(1)),
+                balance: Number(((bestPair!.left.score.balance + bestPair!.right.score.balance) / 2).toFixed(1)),
+                prominence: Number(((bestPair!.left.score.prominence + bestPair!.right.score.prominence) / 2).toFixed(1)),
+                gutter: 100,
+                variety: 100,
+                penalty: Number(((bestPair!.left.score.penalty + bestPair!.right.score.penalty) / 2).toFixed(1)),
+              };
+            }
+          } else {
+            const pick = selectBestLayout(slice, boxes.full!, v.gapMm, {
+              preserveOrder: true,
+              gutterX: cfg.trimWidthMm / 2,
+              gutterWidth: cfg.gutterWidthMm,
+              dpi: cfg.defaultDpi,
+              prevArchetype: prevArch,
+            });
+            v.trees = { full: pick.tree, left: null, right: null };
+            v.shuffleSeed = pick.selectedIndex;
+            v.layoutScore = pick.score;
+            prevArch = pick.archetype;
+          }
+          newSpreads.push(sp);
+        }
+      }
+
+      for (const sp of keptLocked) {
+        if (!newSpreads.some((n) => n.id === sp.id)) newSpreads.push(sp);
+      }
+
+      draft.spreads = newSpreads;
+      draft.config.targetSpreads = newSpreads.length;
+      draft.config.hoursSavedSeconds += newSpreads.length * 420;
+      if (draft.config.status === 'pending' || draft.config.status === 'selecting') draft.config.status = 'editing';
+    });
+
+    const elapsed = Math.round(performance.now() - t0);
+    set((s) => ({
+      view: 'editor',
+      modal: null,
+      activeSpreadId: s.project?.spreads[0]?.id ?? null,
+      selectedElId: null,
+      selectedPhotoId: null,
+    }));
+    get().toast(`Generated ${get().project?.spreads.length ?? 0} spreads in ${elapsed} ms`, 'ok');
+  },
+
+  shuffleActiveSpread: () => {
+    const sp = getActiveSpread(get());
+    const v = getActiveVariant(sp);
+    if (!sp || !v || sp.isLocked || v.editorMode === 'free') return;
+    const ids = getPlacedPhotoIds(v);
+    if (ids.length < 2) return;
+    get().mutate('Shuffle Layout', (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      const tv = getActiveVariant(target)!;
+      const map = new Map(draft.photos.map((p) => [p.id, p]));
+      const boxes = getSpreadContentBoxes(draft.config, tv);
+      tv.shuffleSeed += 1;
+      if (tv.sheetSplit) {
+        const lIds = collectLeafIds(tv.trees.left);
+        const rIds = collectLeafIds(tv.trees.right);
+        if (lIds.length >= 2) tv.trees.left = selectBestLayout(lIds.map((i) => map.get(i)!).filter(Boolean), boxes.left!, tv.gapMm, { shuffleSeed: tv.shuffleSeed, sheetSplit: true }).tree;
+        if (rIds.length >= 2) tv.trees.right = selectBestLayout(rIds.map((i) => map.get(i)!).filter(Boolean), boxes.right!, tv.gapMm, { shuffleSeed: tv.shuffleSeed, sheetSplit: true }).tree;
+      } else {
+        const res = selectBestLayout(ids.map((i) => map.get(i)!).filter(Boolean), boxes.full!, tv.gapMm, {
+          shuffleSeed: tv.shuffleSeed,
+          gutterX: draft.config.trimWidthMm / 2,
+          gutterWidth: draft.config.gutterWidthMm,
+          dpi: draft.config.defaultDpi,
+        });
+        tv.trees.full = res.tree;
+        tv.layoutScore = res.score;
+      }
+      recomputeScore(draft, target);
+    });
+  },
+
+  toggleEditorMode: (mode) => {
+    const sp = getActiveSpread(get());
+    const v = getActiveVariant(sp);
+    if (!sp || !v || v.editorMode === mode) return;
+    if (mode === 'free') {
+      get().mutate('Switch to Free Mode', (draft) => {
+        const target = draft.spreads.find((s) => s.id === sp.id)!;
+        const tv = getActiveVariant(target)!;
+        const resolved = resolveVariantElements(draft.config, tv);
+        tv.elements = [
+          ...resolved.photos.map((p): FreePhotoElement => ({
+            ...p,
+            id: makeId('el'),
+            x: Number(p.x.toFixed(2)),
+            y: Number(p.y.toFixed(2)),
+            w: Number(p.w.toFixed(2)),
+            h: Number(p.h.toFixed(2)),
+          })),
+          ...resolved.texts,
+        ];
+        tv.editorMode = 'free';
+      });
+      get().toast('Free Mode — drag, resize, rotate & overlap freely', 'ok');
+    } else {
+      get().mutate('Switch to Reactive Mode', (draft) => {
+        const target = draft.spreads.find((s) => s.id === sp.id)!;
+        const tv = getActiveVariant(target)!;
+        const photos = tv.elements
+          .filter((e): e is FreePhotoElement => e.kind === 'photo' && Boolean(e.photoId))
+          .sort((a, b) => a.y - b.y || a.x - b.x)
+          .map((e) => draft.photos.find((p) => p.id === e.photoId)!)
+          .filter(Boolean);
+        // Preserve text overlays non-destructively!
+        tv.elements = tv.elements.filter((e) => e.kind === 'text');
+        tv.editorMode = 'reactive';
+        tv.activePresetId = null;
+        const boxes = getSpreadContentBoxes(draft.config, tv);
+        if (photos.length) {
+          if (tv.sheetSplit) {
+            const mid = Math.ceil(photos.length / 2);
+            tv.trees.left = selectBestLayout(photos.slice(0, mid), boxes.left!, tv.gapMm, { sheetSplit: true }).tree;
+            tv.trees.right = mid < photos.length ? selectBestLayout(photos.slice(mid), boxes.right!, tv.gapMm, { sheetSplit: true }).tree : null;
+          } else {
+            tv.trees.full = selectBestLayout(photos, boxes.full!, tv.gapMm, {
+              gutterX: draft.config.trimWidthMm / 2,
+              gutterWidth: draft.config.gutterWidthMm,
+            }).tree;
+          }
+        } else {
+          tv.trees = { full: null, left: null, right: null };
+        }
+        recomputeScore(draft, target);
+      });
+    }
+  },
+
+  applyGlobalStyleMode: (mode) => {
+    get().mutate(`Global Style → ${mode.toUpperCase()}`, (draft) => {
+      for (const sp of draft.spreads) {
+        if (sp.isLocked || sp.kind === 'blank') continue;
+        const v = getActiveVariant(sp);
+        if (v) { v.styleMode = mode; recomputeScore(draft, sp); }
+      }
+    });
+    get().toast(`Applied ${mode.toUpperCase()} to all unlocked spreads (single undo)`, 'ok');
+  },
+
+  applyGlobalSheetSplit: (split) => {
+    get().mutate(`Global Sheet Split → ${split ? 'ON' : 'OFF'}`, (draft) => {
+      const minGutterPad = Math.max(draft.config.defaultMarginMm, (draft.config.gutterWidthMm || 0) / 2 + 4);
+      for (const sp of draft.spreads) {
+        if (sp.isLocked || sp.kind === 'blank') continue;
+        const v = getActiveVariant(sp);
+        if (!v) continue;
+        const needsRebuild = v.sheetSplit !== split || (split && Boolean(v.trees.full));
+        if (!needsRebuild) continue;
+        const ids = getPlacedPhotoIds(v);
+        const photos = ids.map((id) => draft.photos.find((p) => p.id === id)!).filter(Boolean);
+        v.sheetSplit = split;
+        if (split) {
+          v.margins.left.right = Math.max(v.margins.left.right, minGutterPad);
+          v.margins.right.left = Math.max(v.margins.right.left, minGutterPad);
+        }
+        if (v.editorMode === 'reactive') {
+          const boxes = getSpreadContentBoxes(draft.config, v);
+          if (split) {
+            const mid = Math.ceil(photos.length / 2);
+            v.trees = {
+              full: null,
+              left: mid ? selectBestLayout(photos.slice(0, mid), boxes.left!, v.gapMm, { sheetSplit: true, dpi: draft.config.defaultDpi }).tree : null,
+              right: mid < photos.length ? selectBestLayout(photos.slice(mid), boxes.right!, v.gapMm, { sheetSplit: true, dpi: draft.config.defaultDpi }).tree : null,
+            };
+          } else {
+            v.trees = {
+              full: photos.length ? selectBestLayout(photos, boxes.full!, v.gapMm, { gutterX: draft.config.trimWidthMm / 2, gutterWidth: draft.config.gutterWidthMm, dpi: draft.config.defaultDpi }).tree : null,
+              left: null,
+              right: null,
+            };
+          }
+          recomputeScore(draft, sp);
+        }
+      }
+    });
+    get().toast(split ? 'Split all unlocked spreads — zero center-crease overlap!' : 'Switched all unlocked spreads to Full Panoramic', 'ok');
+  },
+
+  addPhotoToActiveSpread: (photo, targetPhotoId = null, zone = 'right') => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked) return;
+    const curVar = getActiveVariant(sp);
+    // Prevent accidental duplicate inserts on repeated clicks when photo is already placed on this spread
+    if (!targetPhotoId && curVar && getPlacedPhotoIds(curVar).includes(photo.id)) {
+      const existing = resolveVariantElements(get().project!.config, curVar).photos.find((el) => el.photoId === photo.id);
+      set({ selectedElId: existing?.id ?? null, selectedPhotoId: photo.id, rightTab: 'element' });
+      get().toast(`"${photo.filename}" is already on this spread — selected it`, 'info');
+      return;
+    }
+    get().mutate(`Add ${photo.filename}`, (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      if (target.kind === 'blank') target.kind = 'spread';
+      const tv = getActiveVariant(target)!;
+      if (tv.editorMode === 'free') {
+        // Fill selected empty placeholder first, or any empty placeholder frame!
+        const selId = get().selectedElId;
+        const placeholder =
+          tv.elements.find((e): e is FreePhotoElement => e.kind === 'photo' && e.id === selId && !e.photoId) ||
+          tv.elements.find((e): e is FreePhotoElement => e.kind === 'photo' && !e.photoId);
+        if (placeholder) {
+          placeholder.photoId = photo.id;
+          placeholder.cropPanX = 0;
+          placeholder.cropPanY = 0;
+          return;
+        }
+        // Or if targeting an occupied frame center, swap/replace cleanly
+        if (targetPhotoId && zone === 'center') {
+          const hitEl = tv.elements.find((e): e is FreePhotoElement => e.kind === 'photo' && e.photoId === targetPhotoId);
+          if (hitEl) {
+            hitEl.photoId = photo.id;
+            hitEl.cropPanX = 0;
+            hitEl.cropPanY = 0;
+            return;
+          }
+        }
+        const h = draft.config.trimHeightMm * 0.55;
+        const w = h * photo.aspectRatio;
+        tv.elements.push({
+          id: makeId('el'),
+          kind: 'photo',
+          photoId: photo.id,
+          x: Number(((draft.config.trimWidthMm - w) / 2).toFixed(2)),
+          y: Number(((draft.config.trimHeightMm - h) / 2).toFixed(2)),
+          w: Number(w.toFixed(2)),
+          h: Number(h.toFixed(2)),
+          rotation: 0,
+          borderWidthMm: 0,
+          borderColor: '#FFFFFF',
+          cornerRadiusMm: 0,
+          crop: null,
+          cropPanX: 0,
+          cropPanY: 0,
+        });
+        return;
+      }
+      if (zone === 'center' && targetPhotoId) {
+        if (tv.sheetSplit) {
+          tv.trees.left = replaceLeaf(tv.trees.left, targetPhotoId, photo);
+          tv.trees.right = replaceLeaf(tv.trees.right, targetPhotoId, photo);
+        } else {
+          tv.trees.full = replaceLeaf(tv.trees.full, targetPhotoId, photo);
+        }
+      } else {
+        const edge = zone === 'center' ? 'right' : zone;
+        if (tv.sheetSplit) {
+          let side: 'left' | 'right';
+          if (targetPhotoId) {
+            side = collectLeafIds(tv.trees.right).includes(targetPhotoId) ? 'right' : 'left';
+          } else {
+            // Balance Page 1 and Page 2 automatically when adding a photo
+            const lCount = collectLeafIds(tv.trees.left).length;
+            const rCount = collectLeafIds(tv.trees.right).length;
+            side = lCount <= rCount ? 'left' : 'right';
+          }
+          tv.trees[side] = insertLeafNear(tv.trees[side], targetPhotoId, edge, photo);
+        } else {
+          tv.trees.full = insertLeafNear(tv.trees.full, targetPhotoId, edge, photo);
+        }
+      }
+      recomputeScore(draft, target);
+    });
+    set({ selectedPhotoId: photo.id, rightTab: 'element' });
+  },
+
+  swapOrReorderActiveSpread: (sourcePhotoId, targetPhotoId, zone) => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked || sourcePhotoId === targetPhotoId) return;
+    get().mutate(zone === 'center' ? 'Swap Photos' : 'Reorder Photo', (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      const tv = getActiveVariant(target)!;
+      if (zone === 'center') {
+        if (tv.sheetSplit) {
+          tv.trees.left = swapLeaves(tv.trees.left, sourcePhotoId, targetPhotoId);
+          tv.trees.right = swapLeaves(tv.trees.right, sourcePhotoId, targetPhotoId);
+        } else {
+          tv.trees.full = swapLeaves(tv.trees.full, sourcePhotoId, targetPhotoId);
+        }
+      } else {
+        const ph = draft.photos.find((p) => p.id === sourcePhotoId);
+        if (ph) {
+          if (tv.sheetSplit) {
+            tv.trees.left = removeLeaf(tv.trees.left, sourcePhotoId);
+            tv.trees.right = removeLeaf(tv.trees.right, sourcePhotoId);
+            const side = collectLeafIds(tv.trees.right).includes(targetPhotoId) ? 'right' : 'left';
+            tv.trees[side] = insertLeafNear(tv.trees[side], targetPhotoId, zone, ph);
+          } else {
+            tv.trees.full = removeLeaf(tv.trees.full, sourcePhotoId);
+            tv.trees.full = insertLeafNear(tv.trees.full, targetPhotoId, zone, ph);
+          }
+        }
+      }
+      recomputeScore(draft, target);
+    });
+  },
+
+  removeSelectedElement: () => {
+    const sp = getActiveSpread(get());
+    const selEl = get().selectedElId;
+    const selPh = get().selectedPhotoId;
+    if (!sp || sp.isLocked || (!selEl && !selPh)) return;
+    get().mutate('Remove Element', (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      const tv = getActiveVariant(target)!;
+      const idx = tv.elements.findIndex((e) => e.id === selEl);
+      if (idx >= 0) {
+        tv.elements.splice(idx, 1);
+        return;
+      }
+      if (tv.editorMode === 'reactive' && selPh) {
+        if (tv.sheetSplit) {
+          tv.trees.left = removeLeaf(tv.trees.left, selPh);
+          tv.trees.right = removeLeaf(tv.trees.right, selPh);
+        } else {
+          tv.trees.full = removeLeaf(tv.trees.full, selPh);
+        }
+        recomputeScore(draft, target);
+      }
+    });
+    set({ selectedElId: null, selectedPhotoId: null });
+  },
+
+  addTextBox: (presetKey) => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked) return;
+    const pr = TEXT_PRESETS[presetKey];
+    const id = makeId('txt');
+    get().mutate(`Add ${pr.label}`, (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      const tv = getActiveVariant(target)!;
+      const w = Math.min(draft.config.trimWidthMm * 0.44, 180);
+      const h = pr.fontSizeMm * 2.5;
+      const txt: TextElement = {
+        id,
+        kind: 'text',
+        text: pr.text,
+        fontFamily: pr.fontFamily,
+        fontSizeMm: pr.fontSizeMm,
+        fontWeight: pr.fontWeight,
+        align: pr.align,
+        color: pr.color,
+        lineHeight: pr.lineHeight,
+        x: Number(((draft.config.trimWidthMm - w) / 2).toFixed(2)),
+        y: Number(((draft.config.trimHeightMm - h) / 2).toFixed(2)),
+        w: Number(w.toFixed(2)),
+        h: Number(h.toFixed(2)),
+        rotation: 0,
+      };
+      tv.elements.push(txt);
+    });
+    set({ selectedElId: id, selectedPhotoId: null, rightTab: 'element' });
+  },
+
+  addSpread: (kind = 'spread') => {
+    const proj = get().project;
+    if (!proj) return;
+    const sp = makeSpread(proj.config, get().activeChapterFilter || proj.chapters[0]?.id || null, kind);
+    get().mutate(kind === 'blank' ? 'Add Blank Spread' : 'Add Spread', (draft) => {
+      draft.spreads.push(sp);
+    });
+    set({ activeSpreadId: sp.id });
+  },
+
+  deleteSpread: (spreadId) => {
+    const cur = get().project;
+    if (!cur) return;
+    const idx = cur.spreads.findIndex((s) => s.id === spreadId);
+    if (idx < 0) return;
+    get().mutate('Delete Spread', (draft) => {
+      draft.spreads = draft.spreads.filter((s) => s.id !== spreadId);
+    });
+    const after = get().project;
+    if (after && get().activeSpreadId === spreadId) {
+      const next = after.spreads[Math.min(idx, after.spreads.length - 1)];
+      set({ activeSpreadId: next?.id ?? null, selectedElId: null, selectedPhotoId: null });
+    } else if (after && !after.spreads.some((s) => s.id === get().activeSpreadId)) {
+      const next = after.spreads[Math.min(idx, after.spreads.length - 1)];
+      set({ activeSpreadId: next?.id ?? null, selectedElId: null, selectedPhotoId: null });
+    }
+    get().toast('Spread deleted (Ctrl+Z to undo)', 'ok');
+  },
+
+  selectOrCreateVariant: (idx) => {
+    const sp = getActiveSpread(get());
+    if (!sp) return;
+    get().mutate(`Variant V${idx + 1}`, (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      while (target.variants.length <= idx) {
+        const copy: SpreadVariant = JSON.parse(JSON.stringify(target.variants[target.activeVariant] || target.variants[0]));
+        copy.id = makeId('var');
+        copy.variantIndex = target.variants.length;
+        copy.label = `V${target.variants.length + 1}`;
+        target.variants.push(copy);
+      }
+      target.activeVariant = idx;
+    });
+  },
+
+  toggleSpreadLock: (spreadId) => {
+    get().mutate('Toggle Spread Lock', (draft) => {
+      const sp = draft.spreads.find((s) => s.id === spreadId);
+      if (sp) sp.isLocked = !sp.isLocked;
+    });
+  },
+
+  applyLayoutPreset: (preset, opts) => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked) {
+      get().toast('Unlock spread before applying a preset', 'info');
+      return;
+    }
+    let returnedCount = 0;
+    let placeholderCount = 0;
+    get().mutate(`Apply Preset: ${preset.name}`, (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      if (target.kind === 'blank') target.kind = 'spread';
+      const tv = getActiveVariant(target)!;
+      // Preserve existing placed photos in visual order + keep text overlays intact
+      const existingPhotoIds = getPlacedPhotoIds(tv);
+      const textOverlays = tv.elements.filter((e) => e.kind === 'text');
+      const box = getSpreadContentBoxes(draft.config, { ...tv, sheetSplit: false }).full!;
+      const rects = computePresetFramesMm(preset, box, tv.gapMm);
+
+      // Carry over uniform border/radius styling if present
+      const firstExisting = tv.elements.find((e): e is FreePhotoElement => e.kind === 'photo');
+      const borderW = firstExisting?.borderWidthMm ?? 0;
+      const borderC = firstExisting?.borderColor ?? '#FFFFFF';
+      const cornerR = firstExisting?.cornerRadiusMm ?? 0;
+
+      const frameElements: FreePhotoElement[] = rects.map((r, i) => {
+        const pid = i < existingPhotoIds.length ? existingPhotoIds[i] : null;
+        return {
+          id: makeId('pf'),
+          kind: 'photo',
+          photoId: pid,
+          slotIndex: i,
+          x: r.x,
+          y: r.y,
+          w: r.w,
+          h: r.h,
+          rotation: 0,
+          borderWidthMm: borderW,
+          borderColor: borderC,
+          cornerRadiusMm: cornerR,
+          crop: null,
+          cropPanX: 0,
+          cropPanY: 0,
+          cropZoom: 1,
+        };
+      });
+
+      returnedCount = Math.max(0, existingPhotoIds.length - preset.frames.length);
+      placeholderCount = Math.max(0, preset.frames.length - existingPhotoIds.length);
+      tv.editorMode = 'free';
+      tv.sheetSplit = false;
+      tv.activePresetId = preset.id;
+      tv.trees = { full: null, left: null, right: null };
+      tv.elements = [...frameElements, ...textOverlays];
+      tv.layoutScore = null;
+    });
+    set({ selectedElId: null, selectedPhotoId: null });
+    if (!opts?.silent) {
+      const notes: string[] = [];
+      if (returnedCount > 0) notes.push(`${returnedCount} extra photo(s) returned to Unused tray`);
+      if (placeholderCount > 0) notes.push(`${placeholderCount} empty slot(s) ready`);
+      get().toast(`Applied "${preset.name}"${notes.length ? ` — ${notes.join(', ')}` : ''}`, 'ok');
+    }
+  },
+
+  cyclePreset: (delta) => {
+    const sp = getActiveSpread(get());
+    const v = getActiveVariant(sp);
+    if (!sp || !v || sp.isLocked) {
+      get().toast('Unlock spread to cycle layouts', 'info');
+      return;
+    }
+    const active = v.activePresetId ? getPresetById(v.activePresetId) : null;
+    const count = active ? active.photoCount : Math.max(1, getPlacedPhotoIds(v).length);
+    const bucket = count >= 8 ? PRESET_TABS.find((t) => t.id === '8+')! : PRESET_TABS.find((t) => t.id === String(count))!;
+    const group = LAYOUT_PRESETS.filter((p) => bucket.match(p.photoCount));
+    if (!group.length) return;
+    const curIdx = active ? group.findIndex((p) => p.id === active.id) : -1;
+    const nextIdx =
+      curIdx < 0
+        ? delta > 0 ? 0 : group.length - 1
+        : (curIdx + delta + group.length) % group.length;
+    const next = group[nextIdx];
+    get().applyLayoutPreset(next, { silent: true });
+    get().toast(`${next.name} — ${nextIdx + 1} of ${group.length} layouts`, 'ok');
+  },
+
+  mirrorActiveLayout: (axis) => {
+    const sp = getActiveSpread(get());
+    const v = getActiveVariant(sp);
+    if (!sp || !v || sp.isLocked) {
+      get().toast('Unlock spread to mirror layout', 'info');
+      return;
+    }
+    get().mutate(`Mirror Layout (${axis === 'horizontal' ? 'Horizontal' : 'Vertical'})`, (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      const tv = getActiveVariant(target)!;
+      const tw = draft.config.trimWidthMm;
+      const th = draft.config.trimHeightMm;
+
+      if (tv.editorMode === 'free') {
+        for (const el of tv.elements) {
+          if (axis === 'horizontal') {
+            el.x = Number((tw - el.x - el.w).toFixed(2));
+            if (el.kind === 'photo' && el.cropPanX != null) el.cropPanX = -el.cropPanX;
+          } else {
+            el.y = Number((th - el.y - el.h).toFixed(2));
+            if (el.kind === 'photo' && el.cropPanY != null) el.cropPanY = -el.cropPanY;
+          }
+        }
+      } else {
+        const flipTree = (n: typeof tv.trees.full): typeof tv.trees.full => {
+          if (!n || n.kind === 'leaf') return n;
+          if ((axis === 'horizontal' && n.axis === 'V') || (axis === 'vertical' && n.axis === 'H')) {
+            return { ...n, first: flipTree(n.second)!, second: flipTree(n.first)! };
+          }
+          return { ...n, first: flipTree(n.first)!, second: flipTree(n.second)! };
+        };
+        if (tv.sheetSplit) {
+          const oldL = tv.trees.left;
+          const oldR = tv.trees.right;
+          if (axis === 'horizontal') {
+            tv.trees.left = flipTree(oldR);
+            tv.trees.right = flipTree(oldL);
+          } else {
+            tv.trees.left = flipTree(oldL);
+            tv.trees.right = flipTree(oldR);
+          }
+        } else {
+          tv.trees.full = flipTree(tv.trees.full);
+        }
+        recomputeScore(draft, target);
+      }
+    });
+    get().toast(`Mirrored layout ${axis === 'horizontal' ? 'horizontally' : 'vertically'}`, 'ok');
+  },
+
+  reflowActivePresetMarginsOrGap: () => {
+    const sp = getActiveSpread(get());
+    const v = getActiveVariant(sp);
+    if (!sp || !v || !v.activePresetId) return;
+    const preset = getPresetById(v.activePresetId);
+    if (!preset) return;
+    get().mutate('Reflow Preset Spacing', (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      const tv = getActiveVariant(target)!;
+      const box = getSpreadContentBoxes(draft.config, { ...tv, sheetSplit: false }).full!;
+      const rects = computePresetFramesMm(preset, box, tv.gapMm);
+      const photoEls = tv.elements.filter((e): e is FreePhotoElement => e.kind === 'photo');
+      photoEls.forEach((el, i) => {
+        const slot = el.slotIndex ?? i;
+        if (rects[slot]) {
+          el.x = rects[slot].x;
+          el.y = rects[slot].y;
+          el.w = rects[slot].w;
+          el.h = rects[slot].h;
+        }
+      });
+    });
+  },
+
+  clearOrRemoveSelectedElement: () => {
+    const sp = getActiveSpread(get());
+    const selEl = get().selectedElId;
+    if (!sp || sp.isLocked || !selEl) {
+      get().removeSelectedElement();
+      return;
+    }
+    const v = getActiveVariant(sp);
+    const el = v?.elements.find((e) => e.id === selEl);
+    if (el && el.kind === 'photo' && v?.activePresetId && el.photoId) {
+      // Clear photo back to Unused while preserving the preset frame placeholder
+      get().mutate('Clear Frame Photo', (draft) => {
+        const target = draft.spreads.find((s) => s.id === sp.id)!;
+        const tv = getActiveVariant(target)!;
+        const hit = tv.elements.find((e): e is FreePhotoElement => e.id === selEl && e.kind === 'photo');
+        if (hit) { hit.photoId = null; hit.cropPanX = 0; hit.cropPanY = 0; hit.cropZoom = 1; }
+      });
+      set({ selectedPhotoId: null });
+      get().toast('Photo returned to Unused tray (slot kept as placeholder)', 'info');
+      return;
+    }
+    get().removeSelectedElement();
+  },
+
+  swapFramePhotos: (elIdA, elIdB) => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked || elIdA === elIdB) return;
+    get().mutate('Swap Frame Photos', (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      const tv = getActiveVariant(target)!;
+      const a = tv.elements.find((e): e is FreePhotoElement => e.id === elIdA && e.kind === 'photo');
+      const b = tv.elements.find((e): e is FreePhotoElement => e.id === elIdB && e.kind === 'photo');
+      if (!a || !b) return;
+      const tmpId = a.photoId;
+      const tmpPX = a.cropPanX;
+      const tmpPY = a.cropPanY;
+      const tmpZ = a.cropZoom;
+      a.photoId = b.photoId;
+      a.cropPanX = b.cropPanX ?? 0;
+      a.cropPanY = b.cropPanY ?? 0;
+      a.cropZoom = b.cropZoom ?? 1;
+      b.photoId = tmpId;
+      b.cropPanX = tmpPX ?? 0;
+      b.cropPanY = tmpPY ?? 0;
+      b.cropZoom = tmpZ ?? 1;
+    });
+    get().toast('Swapped photos between frames', 'ok');
+  },
+
+  setSheetSplit: (split) => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked) return;
+    get().mutate('Toggle Sheet Split', (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      const v = getActiveVariant(target)!;
+      if (v.sheetSplit === split) return;
+      const ids = getPlacedPhotoIds(v);
+      const photos = ids.map((id) => draft.photos.find((p) => p.id === id)!).filter(Boolean);
+      v.sheetSplit = split;
+      if (v.editorMode === 'reactive') {
+        const boxes = getSpreadContentBoxes(draft.config, v);
+        if (split) {
+          const mid = Math.ceil(photos.length / 2);
+          v.trees = {
+            full: null,
+            left: mid ? selectBestLayout(photos.slice(0, mid), boxes.left!, v.gapMm, { sheetSplit: true }).tree : null,
+            right: mid < photos.length ? selectBestLayout(photos.slice(mid), boxes.right!, v.gapMm, { sheetSplit: true }).tree : null,
+          };
+        } else {
+          v.trees = {
+            full: photos.length ? selectBestLayout(photos, boxes.full!, v.gapMm, { gutterX: draft.config.trimWidthMm / 2, gutterWidth: draft.config.gutterWidthMm }).tree : null,
+            left: null,
+            right: null,
+          };
+        }
+        recomputeScore(draft, target);
+      }
+    });
+  },
+
+  createSnapshot: async (name) => {
+    const proj = get().project;
+    if (!proj) return;
+    // Flush pending edits first so snapshot matches disk
+    await window.albumApi.saveState(proj.id, proj.config, proj.chapters, proj.spreads);
+    const snapshots = await window.albumApi.createSnapshot(proj.id, name || `Snapshot ${proj.snapshots.length + 1}`, 'manual');
+    set((s) => ({ project: s.project ? { ...s.project, snapshots } : null }));
+    get().toast(`Saved snapshot "${name || 'Snapshot'}"`, 'ok');
+  },
+
+  restoreSpreadFromSnapshot: async (snapshotId, spreadId) => {
+    const proj = get().project;
+    if (!proj) return;
+    const saved = await window.albumApi.restoreSpreadFromSnapshot(proj.id, snapshotId, spreadId);
+    if (!saved) return;
+    get().mutate('Restore Spread from Snapshot', (draft) => {
+      const idx = draft.spreads.findIndex((s) => s.id === spreadId);
+      if (idx >= 0) draft.spreads[idx] = saved;
+      else draft.spreads.push(saved);
+    });
+    set({ activeSpreadId: saved.id });
+    get().toast('Restored spread cleanly', 'ok');
+  },
+}));

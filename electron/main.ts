@@ -1,0 +1,739 @@
+/**
+ * Electron Main Process (Secure, Local-First, Zero Cloud)
+ * - contextIsolation: true, sandbox: true, nodeIntegration: false
+ * - Custom media:// protocol serving cached WebP thumbnails/previews safely
+ * - Built-in node:sqlite (.albumproj folders)
+ * - Sharp native image pipeline + pdf-lib export
+ * - zod-validated IPC router
+ */
+
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, shell } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
+import { z } from 'zod';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+import { ProjectDatabase, type RegistryEntry } from './db';
+import { convertBufferFormat, detectDuplicateGroups, ingestImageFile, renderSpreadHighRes } from './imaging';
+import { buildPrintPdf } from './pdfExport';
+import { CHAPTER_COLORS, SPREAD_PRESETS, makeId, mmToPx, parseSpreadRange } from '../src/shared/units';
+import { getPlacedPhotoIds, resolveVariantElements } from '../src/shared/layoutEngine';
+import type { ExportOptions, ExportValidationResult, ProjectConfig, ProjectSummary, SpreadRecord } from '../src/shared/types';
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+]);
+
+let mainWindow: BrowserWindow | null = null;
+const openDbs = new Map<string, ProjectDatabase>();
+let importCancelRequested = false;
+
+function projectsRoot(): string {
+  const dir = path.join(app.getPath('documents'), 'PixThari Projects');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function registryPath(): string {
+  const newPath = path.join(app.getPath('userData'), 'pixthari-registry.json');
+  const legacyPath = path.join(app.getPath('userData'), 'projects-registry.json');
+  // Preserve existing saved projects seamlessly across rebrand
+  if (!fs.existsSync(newPath) && fs.existsSync(legacyPath)) {
+    try {
+      fs.copyFileSync(legacyPath, newPath);
+    } catch {
+      return legacyPath;
+    }
+  }
+  return newPath;
+}
+
+function readRegistry(): RegistryEntry[] {
+  try {
+    const raw = fs.readFileSync(registryPath(), 'utf-8');
+    return (JSON.parse(raw) as RegistryEntry[]).filter((e) => fs.existsSync(path.join(e.folderPath, 'project.sqlite')));
+  } catch {
+    return [];
+  }
+}
+
+function writeRegistry(entries: RegistryEntry[]): void {
+  fs.mkdirSync(path.dirname(registryPath()), { recursive: true });
+  fs.writeFileSync(registryPath(), JSON.stringify(entries, null, 2));
+}
+
+function getDb(projectId: string): ProjectDatabase {
+  const cached = openDbs.get(projectId);
+  if (cached) return cached;
+  const entry = readRegistry().find((e) => e.id === projectId);
+  if (!entry) throw new Error(`Project not found: ${projectId}`);
+  const db = new ProjectDatabase(entry.folderPath, projectId);
+  openDbs.set(projectId, db);
+  return db;
+}
+
+function summarize(entry: RegistryEntry): ProjectSummary | null {
+  try {
+    const mf = JSON.parse(fs.readFileSync(path.join(entry.folderPath, 'manifest.json'), 'utf-8'));
+    return {
+      id: entry.id,
+      folderPath: entry.folderPath,
+      name: mf.name,
+      status: mf.status,
+      unit: mf.unit,
+      trimWidthMm: mf.trimWidthMm,
+      trimHeightMm: mf.trimHeightMm,
+      defaultDpi: mf.defaultDpi,
+      photoCount: mf.photoCount || 0,
+      spreadCount: mf.spreadCount || 0,
+      coverThumbUrl: null,
+      hoursSavedSeconds: mf.hoursSavedSeconds || 0,
+      updatedAt: mf.updatedAt || entry.updatedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function createEmptySpread(config: ProjectConfig, chapterId: string | null, kind: 'spread' | 'blank' = 'spread'): SpreadRecord {
+  const m = config.defaultMarginMm;
+  return {
+    id: makeId('sp'),
+    chapterId,
+    sortOrder: 0,
+    kind,
+    activeVariant: 0,
+    isLocked: false,
+    updatedAt: new Date().toISOString(),
+    variants: [
+      {
+        id: makeId('var'),
+        variantIndex: 0,
+        label: 'V1',
+        editorMode: 'reactive',
+        styleMode: config.defaultStyleMode,
+        sheetSplit: true,
+        marginsLinked: true,
+        margins: {
+          full: { top: m, right: m, bottom: m, left: m },
+          left: { top: m, right: Math.max(m, 12), bottom: m, left: m },
+          right: { top: m, right: m, bottom: m, left: Math.max(m, 12) },
+        },
+        gapMm: config.defaultGapMm,
+        bgHex: config.defaultBgHex,
+        shuffleSeed: 0,
+        trees: { full: null, left: null, right: null },
+        elements: [],
+        photoStyles: {},
+        layoutScore: null,
+        revision: 1,
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+function setupMediaProtocol(): void {
+  protocol.handle('media', (request) => {
+    try {
+      const u = new URL(request.url);
+      const projectId = decodeURIComponent(u.hostname);
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (parts.length !== 2) return new Response('Bad Request', { status: 400 });
+      const kind = parts[0];
+      const file = decodeURIComponent(parts[1]);
+      if ((kind !== 'thumbs' && kind !== 'previews') || file.includes('..') || file.includes('/') || file.includes('\\')) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const db = getDb(projectId);
+      const fullPath = path.join(db.folderPath, 'cache', kind, file);
+      if (!fs.existsSync(fullPath)) return new Response('Not Found', { status: 404 });
+      const buf = fs.readFileSync(fullPath);
+      return new Response(buf, {
+        headers: {
+          'Content-Type': 'image/webp',
+          'Cache-Control': 'private, max-age=3600',
+          'Access-Control-Allow-Origin': '*',
+        },
+      });
+    } catch {
+      return new Response('Error', { status: 500 });
+    }
+  });
+}
+
+function registerIpc(): void {
+  ipcMain.handle('project:list', () => {
+    return readRegistry()
+      .map(summarize)
+      .filter((x): x is ProjectSummary => Boolean(x))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  });
+
+  ipcMain.handle('project:create', (_e, rawInput) => {
+    const schema = z.object({
+      name: z.string().min(1).max(120),
+      presetId: z.string(),
+      targetSpreads: z.number().int().min(4).max(120),
+      dpi: z.number().int().min(72).max(600),
+      custom: z
+        .object({
+          unit: z.enum(['in', 'cm', 'mm']),
+          trimWidthMm: z.number().min(50).max(2000),
+          trimHeightMm: z.number().min(50).max(2000),
+          bleedMm: z.number().min(0).max(50),
+          gutterWidthMm: z.number().min(0).max(80),
+          safeMarginMm: z.number().min(0).max(80),
+        })
+        .optional(),
+    });
+    const input = schema.parse(rawInput);
+    const preset = SPREAD_PRESETS.find((p) => p.id === input.presetId) || SPREAD_PRESETS[0];
+    const c = input.custom;
+    const safeName = input.name.replace(/[^a-z0-9_-]+/gi, '_').slice(0, 48) || 'Album';
+    const id = makeId('proj');
+    const folderPath = path.join(projectsRoot(), `${safeName}_${id.slice(-5)}.albumproj`);
+    const db = new ProjectDatabase(folderPath, id);
+    openDbs.set(id, db);
+
+    const trimW = c ? c.trimWidthMm : preset.trimWidthMm;
+    const trimH = c ? c.trimHeightMm : preset.trimHeightMm;
+    const unit = c ? c.unit : preset.unit;
+    const cfg: ProjectConfig = {
+      name: input.name,
+      status: 'pending',
+      unit,
+      presetName: c ? `Custom (${Number((trimW / (unit === 'in' ? 25.4 : unit === 'cm' ? 10 : 1)).toFixed(2))} × ${Number((trimH / (unit === 'in' ? 25.4 : unit === 'cm' ? 10 : 1)).toFixed(2))} ${unit})` : preset.name,
+      trimWidthMm: trimW,
+      trimHeightMm: trimH,
+      bleedMm: c ? c.bleedMm : preset.bleedMm,
+      gutterWidthMm: c ? c.gutterWidthMm : preset.gutterWidthMm,
+      safeMarginMm: c ? c.safeMarginMm : preset.safeMarginMm,
+      defaultDpi: input.dpi,
+      defaultColorIcc: 'srgb',
+      defaultStyleMode: 'fit',
+      defaultMarginMm: c ? Math.max(4, c.safeMarginMm) : preset.defaultMarginMm,
+      defaultGapMm: preset.defaultGapMm,
+      defaultBgHex: '#FFFFFF',
+      coverPhotoId: null,
+      targetSpreads: input.targetSpreads,
+      maxPhotosSpread: 6,
+      hoursSavedSeconds: 0,
+    };
+    db.initConfig(cfg);
+    const chapters = ['Preparation', 'Ceremony', 'Portraits', 'Reception'].map((name, i) => ({
+      id: makeId('ch'),
+      name,
+      colorHex: CHAPTER_COLORS[i],
+      sortOrder: i,
+      targetSpreads: null,
+      isLocked: false,
+    }));
+    const spread = createEmptySpread(cfg, chapters[0].id);
+    db.saveMutableState(cfg, chapters, [spread]);
+
+    const reg = readRegistry();
+    reg.unshift({ id, folderPath, name: cfg.name, updatedAt: new Date().toISOString() });
+    writeRegistry(reg);
+    return db.getFullState();
+  });
+
+  ipcMain.handle('project:createDemo', async () => {
+    const preset = SPREAD_PRESETS[0];
+    const id = makeId('proj');
+    const folderPath = path.join(projectsRoot(), `Demo_Tuscany_${id.slice(-5)}.albumproj`);
+    const originalsDir = path.join(folderPath, 'demo-originals');
+    fs.mkdirSync(originalsDir, { recursive: true });
+    const db = new ProjectDatabase(folderPath, id);
+    openDbs.set(id, db);
+
+    const cfg: ProjectConfig = {
+      name: 'Elena & Marcus — Tuscany',
+      status: 'editing',
+      unit: preset.unit,
+      presetName: preset.name,
+      trimWidthMm: preset.trimWidthMm,
+      trimHeightMm: preset.trimHeightMm,
+      bleedMm: preset.bleedMm,
+      gutterWidthMm: preset.gutterWidthMm,
+      safeMarginMm: preset.safeMarginMm,
+      defaultDpi: 300,
+      defaultColorIcc: 'srgb',
+      defaultStyleMode: 'fit',
+      defaultMarginMm: preset.defaultMarginMm,
+      defaultGapMm: preset.defaultGapMm,
+      defaultBgHex: '#FAF8F5',
+      coverPhotoId: null,
+      targetSpreads: 6,
+      maxPhotosSpread: 4,
+      hoursSavedSeconds: 0,
+    };
+    db.initConfig(cfg);
+
+    const chNames = ['Preparation', 'Ceremony', 'Portraits', 'Reception'];
+    const chapters = chNames.map((name, i) => ({
+      id: makeId('ch'),
+      name,
+      colorHex: CHAPTER_COLORS[i],
+      sortOrder: i,
+      targetSpreads: null,
+      isLocked: false,
+    }));
+    const chMap = new Map(chapters.map((c) => [c.name, c.id]));
+
+    const shots = [
+      { ch: 'Preparation', t: 'Bridal Dress', w: 1600, h: 2400, c1: '#f4ede4', c2: '#8d7462', ts: '2026-11-14T10:15:00', fav: true, r: 5 },
+      { ch: 'Preparation', t: 'Wedding Rings', w: 2400, h: 1600, c1: '#2d2520', c2: '#e8cfa4', ts: '2026-11-14T10:22:00', fav: false, r: 4 },
+      { ch: 'Preparation', t: 'Bouquet Detail', w: 1600, h: 2000, c1: '#eef2eb', c2: '#d8a69e', ts: '2026-11-14T10:29:00', fav: false, r: 4 },
+      { ch: 'Preparation', t: 'Invitation Suite', w: 1800, h: 1800, c1: '#ebe6de', c2: '#5a5047', ts: '2026-11-14T10:36:00', fav: false, r: 3 },
+      { ch: 'Ceremony', t: 'Cathedral Aisle', w: 2400, h: 1600, c1: '#e8dfd3', c2: '#4d3e34', ts: '2026-11-14T14:00:00', fav: true, r: 5 },
+      { ch: 'Ceremony', t: 'Walking Down', w: 1600, h: 2400, c1: '#dce3ea', c2: '#2c343d', ts: '2026-11-14T14:12:00', fav: false, r: 4 },
+      { ch: 'Ceremony', t: 'Exchanging Vows', w: 2400, h: 1600, c1: '#f0d6c2', c2: '#5e3c32', ts: '2026-11-14T14:24:00', fav: true, r: 5 },
+      { ch: 'Ceremony', t: 'First Kiss', w: 2560, h: 1440, c1: '#f5e7d0', c2: '#4a3525', ts: '2026-11-14T14:35:00', fav: true, r: 5 },
+      { ch: 'Portraits', t: 'Golden Hour Walk', w: 2400, h: 1600, c1: '#f7d3a8', c2: '#422c26', ts: '2026-11-14T16:20:00', fav: true, r: 5 },
+      { ch: 'Portraits', t: 'Veil Breeze', w: 1600, h: 2400, c1: '#f2ece7', c2: '#544a44', ts: '2026-11-14T16:31:00', fav: false, r: 5 },
+      { ch: 'Portraits', t: 'Courtyard Arch', w: 1600, h: 2000, c1: '#dfe6e0', c2: '#334039', ts: '2026-11-14T16:40:00', fav: false, r: 4 },
+      { ch: 'Portraits', t: 'Estate Panorama', w: 2560, h: 1440, c1: '#e3d4c3', c2: '#322b29', ts: '2026-11-14T17:05:00', fav: true, r: 5 },
+      { ch: 'Reception', t: 'Candlelit Table', w: 2400, h: 1600, c1: '#241c18', c2: '#f2c179', ts: '2026-11-14T19:15:00', fav: false, r: 4 },
+      { ch: 'Reception', t: 'Champagne Tower', w: 1600, h: 2400, c1: '#1e1b18', c2: '#f7e4b5', ts: '2026-11-14T19:40:00', fav: true, r: 5 },
+      { ch: 'Reception', t: 'First Dance', w: 2400, h: 1600, c1: '#1b1e26', c2: '#e6b87d', ts: '2026-11-14T20:25:00', fav: true, r: 5 },
+      { ch: 'Reception', t: 'Sparkler Send-Off', w: 2400, h: 1600, c1: '#12151f', c2: '#ffd485', ts: '2026-11-14T21:18:00', fav: true, r: 5 },
+    ];
+
+    db.saveMutableState(cfg, chapters, []);
+    for (let i = 0; i < shots.length; i++) {
+      const s = shots[i];
+      const fileName = `${String(i + 1).padStart(2, '0')}_${s.t.replace(/\s+/g, '_')}.jpg`;
+      const outPath = path.join(originalsDir, fileName);
+      const minD = Math.min(s.w, s.h);
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${s.w}" height="${s.h}">
+        <defs><linearGradient id="g" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0%" stop-color="${s.c1}"/><stop offset="100%" stop-color="${s.c2}"/></linearGradient></defs>
+        <rect width="100%" height="100%" fill="url(#g)"/>
+        <circle cx="${s.w * 0.5}" cy="${s.h * 0.44}" r="${minD * 0.22}" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="${Math.round(minD * 0.015)}"/>
+        <text x="50%" y="${s.h - minD * 0.08}" font-family="Georgia, serif" font-size="${Math.round(minD * 0.055)}" fill="rgba(255,255,255,0.9)" text-anchor="middle">${s.t}</text>
+        <text x="50%" y="${s.h - minD * 0.035}" font-family="sans-serif" font-size="${Math.round(minD * 0.025)}" fill="rgba(255,255,255,0.65)" text-anchor="middle">${s.ch.toUpperCase()} · ${s.w}×${s.h}</text>
+      </svg>`;
+      await sharp(Buffer.from(svg)).jpeg({ quality: 92 }).toFile(outPath);
+
+      const photoId = makeId('ph');
+      const ing = await ingestImageFile(outPath, path.join(folderPath, 'cache'), photoId);
+      db.insertPhoto({
+        id: photoId,
+        originalPath: outPath,
+        filename: fileName,
+        fileSize: ing.fileSize,
+        mtimeMs: Date.parse(s.ts),
+        contentHash: ing.contentHash,
+        perceptualHash: ing.perceptualHash,
+        widthPx: s.w * 2, // realistic wedding camera print resolution
+        heightPx: s.h * 2,
+        aspectRatio: s.w / s.h,
+        capturedAt: s.ts,
+        cameraModel: i % 2 === 0 ? 'Sony A7 IV · 35mm' : 'Sony A7 IV · 85mm',
+        blurScore: ing.blurScore,
+        status: s.fav ? 'favorite' : 'keep',
+        rating: s.r,
+        colorLabel: s.fav ? 'amber' : null,
+        isFlagged: s.fav,
+        selectionRound: 1,
+        chapterId: chMap.get(s.ch) ?? chapters[0].id,
+        isMissing: false,
+        duplicateGroup: null,
+        importedAt: new Date().toISOString(),
+      });
+    }
+
+    const reg = readRegistry();
+    reg.unshift({ id, folderPath, name: cfg.name, updatedAt: new Date().toISOString() });
+    writeRegistry(reg);
+    return db.getFullState();
+  });
+
+  ipcMain.handle('project:open', (_e, projectId: string) => getDb(projectId).getFullState());
+
+  ipcMain.handle('project:delete', (_e, projectId: string) => {
+    const db = openDbs.get(projectId);
+    const reg = readRegistry();
+    const entry = reg.find((e) => e.id === projectId);
+    if (db) {
+      db.close();
+      openDbs.delete(projectId);
+    }
+    // Remove from registry first so UI stays clean even if Windows briefly locks a thumbnail
+    writeRegistry(reg.filter((e) => e.id !== projectId));
+    if (entry && fs.existsSync(entry.folderPath)) {
+      try {
+        fs.rmSync(entry.folderPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+      } catch (err) {
+        console.warn('Folder delete partially locked on Windows (removed from registry):', entry.folderPath, err);
+      }
+    }
+  });
+
+  ipcMain.handle('project:rename', (_e, projectId: string, name: string) => {
+    const db = getDb(projectId);
+    const st = db.getFullState();
+    st.config.name = name.trim() || st.config.name;
+    db.saveMutableState(st.config, st.chapters, st.spreads);
+  });
+
+  ipcMain.handle('project:duplicate', (_e, projectId: string) => {
+    const src = readRegistry().find((e) => e.id === projectId);
+    if (!src) throw new Error('Source project missing');
+    const newId = makeId('proj');
+    const destPath = path.join(projectsRoot(), `Copy_${newId.slice(-5)}.albumproj`);
+    fs.cpSync(src.folderPath, destPath, { recursive: true });
+    const db = new ProjectDatabase(destPath, newId);
+    db.db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('project_id', ?)`).run(newId);
+    const st = db.getFullState();
+    st.config.name = `${st.config.name} (Copy)`;
+    db.saveMutableState(st.config, st.chapters, st.spreads);
+    openDbs.set(newId, db);
+    const entry = { id: newId, folderPath: destPath, name: st.config.name, updatedAt: new Date().toISOString() };
+    const reg = readRegistry();
+    reg.unshift(entry);
+    writeRegistry(reg);
+    return summarize(entry)!;
+  });
+
+  ipcMain.handle('project:backup', (_e, projectId: string) => getDb(projectId).createBackupCopy());
+
+  ipcMain.handle('album:saveState', (_e, projectId: string, config, chapters, spreads) => {
+    getDb(projectId).saveMutableState(config, chapters, spreads);
+  });
+
+  ipcMain.handle('photos:cancelImport', () => {
+    importCancelRequested = true;
+  });
+
+  ipcMain.handle('photos:import', async (_e, projectId: string, chapterId: string | null) => {
+    const res = await dialog.showOpenDialog({
+      title: 'Import Wedding Photographs',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'tif', 'tiff'] }],
+    });
+    if (res.canceled || !res.filePaths.length) return { added: [], skipped: 0, cancelled: false };
+
+    importCancelRequested = false;
+    const db = getDb(projectId);
+    const st = db.getFullState();
+    const targetCh = chapterId || (st.chapters[0] && st.chapters[0].id) || null;
+    const total = res.filePaths.length;
+    const added = [];
+    let skipped = 0;
+
+    mainWindow?.webContents.send('photos:progress', {
+      current: 0,
+      total,
+      filename: path.basename(res.filePaths[0]),
+      skipped: 0,
+    });
+
+    for (let i = 0; i < total; i++) {
+      if (importCancelRequested) break;
+      const filePath = res.filePaths[i];
+      const fname = path.basename(filePath);
+      mainWindow?.webContents.send('photos:progress', {
+        current: i,
+        total,
+        filename: fname,
+        skipped,
+      });
+
+      try {
+        const photoId = makeId('ph');
+        const ing = await ingestImageFile(filePath, path.join(db.folderPath, 'cache'), photoId);
+        const rec = {
+          id: photoId,
+          originalPath: filePath,
+          filename: fname,
+          fileSize: ing.fileSize,
+          mtimeMs: ing.mtimeMs,
+          contentHash: ing.contentHash,
+          perceptualHash: ing.perceptualHash,
+          widthPx: ing.widthPx,
+          heightPx: ing.heightPx,
+          aspectRatio: ing.aspectRatio,
+          capturedAt: ing.capturedAt,
+          cameraModel: ing.cameraModel,
+          blurScore: ing.blurScore,
+          status: 'unreviewed' as const,
+          rating: 0,
+          colorLabel: null,
+          isFlagged: false,
+          selectionRound: 1,
+          chapterId: targetCh,
+          isMissing: false,
+          duplicateGroup: null,
+          importedAt: new Date().toISOString(),
+        };
+        db.insertPhoto(rec);
+        added.push({ ...rec, thumbUrl: db.mediaUrl('thumbs', photoId), previewUrl: db.mediaUrl('previews', photoId) });
+      } catch (err) {
+        skipped += 1;
+        console.error('Skipped unreadable image:', filePath, err);
+      }
+
+      mainWindow?.webContents.send('photos:progress', {
+        current: i + 1,
+        total,
+        filename: fname,
+        skipped,
+      });
+    }
+
+    db.writeManifest();
+    const cancelled = importCancelRequested;
+    importCancelRequested = false;
+    return { added, skipped, cancelled };
+  });
+
+  ipcMain.handle('photos:update', (_e, projectId: string, photoId: string, patch) => {
+    getDb(projectId).updatePhotoPatch(photoId, patch);
+  });
+
+  ipcMain.handle('photos:scanDuplicates', (_e, projectId: string) => {
+    const db = getDb(projectId);
+    const st = db.getFullState();
+    const map = detectDuplicateGroups(st.photos, 7);
+    for (const p of st.photos) {
+      db.updatePhotoPatch(p.id, { duplicateGroup: map.get(p.id) ?? null });
+    }
+    const updated = db.getFullState().photos;
+    return { groupCount: new Set(map.values()).size, photos: updated };
+  });
+
+  ipcMain.handle('album:createSnapshot', (_e, projectId: string, name: string, kind: 'manual' | 'auto' | 'pre_export') => {
+    const db = getDb(projectId);
+    const st = db.getFullState();
+    db.createSnapshot(name, kind, st.spreads, st.chapters);
+    return db.listSnapshots(st.spreads);
+  });
+
+  ipcMain.handle('album:restoreSpread', (_e, projectId: string, snapshotId: string, spreadId: string) => {
+    return getDb(projectId).getSnapshotSpread(snapshotId, spreadId);
+  });
+
+  ipcMain.handle('export:pickFolder', async () => {
+    const res = await dialog.showOpenDialog({ title: 'Select Export Output Folder', properties: ['openDirectory', 'createDirectory'] });
+    return res.canceled || !res.filePaths.length ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('export:validate', (_e, projectId: string, rangeStr: string, dpi: number): ExportValidationResult => {
+    const st = getDb(projectId).getFullState();
+    const indices = parseSpreadRange(rangeStr, st.spreads.length);
+    const blockers: string[] = [];
+    const warnings: string[] = [];
+    const photosById = new Map(st.photos.map((p) => [p.id, p]));
+    const tw = st.config.trimWidthMm;
+    const th = st.config.trimHeightMm;
+    const gx = tw / 2;
+    const gw = st.config.gutterWidthMm;
+    const safe = st.config.safeMarginMm;
+
+    if (!indices.length) blockers.push('No spreads match the selected page range.');
+    for (const idx of indices) {
+      const sp = st.spreads[idx];
+      const v = sp.variants[sp.activeVariant] || sp.variants[0];
+      const resolved = resolveVariantElements(st.config, v);
+      for (const el of resolved.photos) {
+        if (!el.photoId) {
+          warnings.push(`Spread #${idx + 1}: Contains an empty placeholder frame.`);
+          continue;
+        }
+        const p = photosById.get(el.photoId);
+        if (!p) { blockers.push(`Spread #${idx + 1}: Missing photo reference.`); continue; }
+        if (!fs.existsSync(p.originalPath)) blockers.push(`Spread #${idx + 1}: Original missing on disk — ${p.filename}`);
+        const effDpi = p.widthPx / (el.w / 25.4);
+        if (effDpi < 150) warnings.push(`Spread #${idx + 1}: "${p.filename}" very low res (${Math.round(effDpi)} DPI).`);
+        else if (effDpi < 200) warnings.push(`Spread #${idx + 1}: "${p.filename}" below 200 DPI (${Math.round(effDpi)} DPI).`);
+        if (!v.sheetSplit && el.x < gx + gw / 2 && el.x + el.w > gx - gw / 2 && el.w < tw * 0.5) {
+          warnings.push(`Spread #${idx + 1}: "${p.filename}" crosses center gutter crease.`);
+        }
+      }
+      for (const txt of resolved.texts) {
+        if (txt.x < safe || txt.y < safe || txt.x + txt.w > tw - safe || txt.y + txt.h > th - safe) {
+          warnings.push(`Spread #${idx + 1}: Text "${txt.text.slice(0, 20)}" outside safe zone.`);
+        }
+      }
+    }
+    const placed = new Set<string>();
+    for (const sp of st.spreads) for (const id of getPlacedPhotoIds(sp.variants[sp.activeVariant] || sp.variants[0])) placed.add(id);
+    const unplacedFavs = st.photos.filter((p) => p.status === 'favorite' && !placed.has(p.id)).length;
+    if (unplacedFavs > 0) warnings.push(`${unplacedFavs} favorite photo(s) are not placed on any spread.`);
+
+    const pixelWidth = mmToPx(tw + (st.config.bleedMm || 0) * 2, dpi);
+    const pixelHeight = mmToPx(th + (st.config.bleedMm || 0) * 2, dpi);
+    return { indices, blockers, warnings, pixelWidth, pixelHeight, megapixels: Number(((pixelWidth * pixelHeight) / 1e6).toFixed(2)) };
+  });
+
+  ipcMain.handle('export:start', async (_e, projectId: string, opts: ExportOptions) => {
+    const db = getDb(projectId);
+    const st = db.getFullState();
+    const indices = parseSpreadRange(opts.rangeStr, st.spreads.length);
+    const photosById = new Map(st.photos.map((p) => [p.id, p]));
+    fs.mkdirSync(opts.outputDir, { recursive: true });
+
+    db.createSnapshot(`Pre-export (${opts.format.toUpperCase()} @ ${opts.dpi} DPI)`, 'pre_export', st.spreads, st.chapters);
+
+    const pdfPages = [];
+    for (let i = 0; i < indices.length; i++) {
+      const idx = indices[i];
+      const sp = st.spreads[idx];
+      const v = sp.variants[sp.activeVariant] || sp.variants[0];
+      mainWindow?.webContents.send('export:progress', {
+        current: i,
+        total: indices.length,
+        message: `Rendering spread ${i + 1} / ${indices.length} with Sharp @ ${opts.dpi} DPI…`,
+      });
+      const rendered = await renderSpreadHighRes(st.config, v, photosById, opts.dpi, opts.colorIcc);
+      if (opts.format === 'pdf') {
+        pdfPages.push({
+          jpegBytes: rendered.buffer,
+          widthMm: st.config.trimWidthMm + st.config.bleedMm * 2,
+          heightMm: st.config.trimHeightMm + st.config.bleedMm * 2,
+          bleedMm: st.config.bleedMm,
+        });
+      } else {
+        const outBuf = await convertBufferFormat(rendered.buffer, opts.format, opts.quality, opts.dpi);
+        const ext = opts.format === 'jpeg' ? 'jpg' : opts.format;
+        fs.writeFileSync(path.join(opts.outputDir, `${opts.prefix}_${String(idx + 1).padStart(2, '0')}.${ext}`), outBuf);
+      }
+    }
+
+    if (opts.format === 'pdf' && pdfPages.length) {
+      const pdfBytes = await buildPrintPdf(pdfPages, st.config.name);
+      fs.writeFileSync(path.join(opts.outputDir, `${opts.prefix}_album.pdf`), pdfBytes);
+    }
+
+    db.recordExportJob({
+      id: makeId('exp'),
+      outputDir: opts.outputDir,
+      format: opts.format,
+      dpi: opts.dpi,
+      colorIcc: opts.colorIcc,
+      spreadRange: opts.rangeStr,
+      status: 'completed',
+      createdAt: new Date().toISOString(),
+    });
+    st.config.status = 'exported';
+    db.saveMutableState(st.config, st.chapters, st.spreads);
+
+    mainWindow?.webContents.send('export:progress', {
+      current: indices.length,
+      total: indices.length,
+      message: `Exported ${indices.length} spread(s) to ${opts.outputDir}`,
+    });
+    return { exportedCount: indices.length, outputDir: opts.outputDir };
+  });
+
+  ipcMain.handle('system:openPath', async (_e, targetPath: string) => {
+    await shell.openPath(targetPath);
+  });
+}
+
+function createWindow(): void {
+  const iconPath = path.join(__dirname, '../build/icon.png');
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 1080,
+    minHeight: 700,
+    title: 'PixThari — Weave your memories.',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    backgroundColor: '#101215',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  // Custom menu prevents Electron's default Edit->Undo/Redo role from swallowing Ctrl+Z/Ctrl+Y
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'File',
+      submenu: [{ role: 'quit' }],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        {
+          label: 'Undo',
+          accelerator: 'CmdOrCtrl+Z',
+          click: () => mainWindow?.webContents.send('menu:undo'),
+        },
+        {
+          label: 'Redo',
+          accelerator: 'CmdOrCtrl+Shift+Z',
+          click: () => mainWindow?.webContents.send('menu:redo'),
+        },
+        {
+          label: 'Redo (Y)',
+          accelerator: 'CmdOrCtrl+Y',
+          visible: false,
+          click: () => mainWindow?.webContents.send('menu:redo'),
+        },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: 'Help',
+      submenu: [
+        {
+          label: 'About PixThari',
+          click: () => {
+            dialog.showMessageBox(mainWindow!, {
+              type: 'info',
+              title: 'About PixThari',
+              message: `PixThari v${app.getVersion()}`,
+              detail:
+                'Weave your memories.\nநினைவுகளை அழகாய் நெய்வோம்.\n\nA free, open-source professional photo album designer.\nLicense: MIT\nGitHub: https://github.com/aravindarts/PixThari',
+            });
+          },
+        },
+      ],
+    },
+  ]);
+  Menu.setApplicationMenu(menu);
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  }
+}
+
+app.whenReady().then(() => {
+  setupMediaProtocol();
+  registerIpc();
+  createWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  for (const db of openDbs.values()) db.close();
+  openDbs.clear();
+  if (process.platform !== 'darwin') app.quit();
+});

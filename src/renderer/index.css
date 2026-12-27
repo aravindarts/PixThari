@@ -1,0 +1,51 @@
+@import "tailwindcss";
+
+@theme {
+  --color-app: #101215;
+  --color-panel: #16191e;
+  --color-elevated: #1e222a;
+  --color-hover: #262b35;
+  --color-canvas: #0b0d10;
+  --color-line: #282d37;
+  --color-line-strong: #394150;
+  --color-fg: #eef0f4;
+  --color-muted: #9aa3b2;
+  --color-dim: #6e7787;
+  --color-accent: #f59e0b;
+  --color-indigo: #6366f1;
+}
+
+html.light {
+  --color-app: #f3f4f6;
+  --color-panel: #ffffff;
+  --color-elevated: #f8f9fb;
+  --color-hover: #edf0f5;
+  --color-canvas: #e5e7ec;
+  --color-line: #e1e4eb;
+  --color-line-strong: #cbd2de;
+  --color-fg: #16191f;
+  --color-muted: #5a6372;
+  --color-dim: #828b9b;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 13px;
+}
+
+.mono {
+  font-variant-numeric: tabular-nums;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Crisp studio scrollbars */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--color-line-strong); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: var(--color-dim); }

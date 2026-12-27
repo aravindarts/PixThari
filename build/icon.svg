@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="PixThari Logo">
+  <defs>
+    <linearGradient id="ptBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1A1D24" />
+      <stop offset="100%" stop-color="#0E1014" />
+    </linearGradient>
+    <linearGradient id="ptAmber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="55%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#EA580C" />
+    </linearGradient>
+    <linearGradient id="ptIvory" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFBEB" />
+      <stop offset="100%" stop-color="#E5E0D5" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded dark studio badge -->
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#ptBg)" stroke="#2F3542" stroke-width="10" />
+
+  <!-- Outer subtle loom frame (photographic album spread) -->
+  <rect x="92" y="128" width="328" height="256" rx="28" fill="none" stroke="rgba(245,158,11,0.28)" stroke-width="8" />
+
+  <!-- Center fold / warp spine thread -->
+  <line x1="256" y1="100" x2="256" y2="412" stroke="rgba(255,251,235,0.22)" stroke-width="6" stroke-dasharray="14 12" stroke-linecap="round" />
+
+  <!-- Woven Photographic Grid Cells (Warp + Weft loom geometry) -->
+  <!-- Left Hero Warp Thread (tall frame) -->
+  <rect x="120" y="156" width="112" height="200" rx="18" fill="url(#ptAmber)" />
+
+  <!-- Right Weft Threads (woven interlocking photo cells) -->
+  <rect x="256" y="156" width="136" height="88" rx="18" fill="url(#ptIvory)" />
+  <rect x="280" y="268" width="112" height="88" rx="18" fill="url(#ptAmber)" opacity="0.92" />
+
+  <!-- Interlacing Loom Shuttle Bar crossing the center crease -->
+  <rect x="180" y="236" width="152" height="26" rx="13" fill="#0E1014" />
+  <rect x="186" y="241" width="140" height="16" rx="8" fill="url(#ptAmber)" />
+
+  <!-- Bottom accent thread dots representing album spreads -->
+  <circle cx="220" cy="398" r="5" fill="#F59E0B" opacity="0.7" />
+  <circle cx="256" cy="398" r="6" fill="#FBBF24" />
+  <circle cx="292" cy="398" r="5" fill="#F59E0B" opacity="0.7" />
+</svg>
