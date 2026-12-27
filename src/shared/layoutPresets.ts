@@ -180,8 +180,32 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
   ], WIDE),
   make('8-story-2-3-3', 'Editorial 2 + 3 + 3 (8)', 'mosaic', rowBands([{ cols: 2, weight: 1.2 }, { cols: 3 }, { cols: 3 }])),
   make('9-grid-3x3', 'Square 3×3 Mosaic (9)', 'mosaic', grid(3, 3)),
+  make('9-hero-left-8', 'Hero Left + 4×2 Grid (9)', 'hero', sideHero('left', 0.36, 4, 2)),
   make('10-grid-5x2', 'Panorama 5×2 Strip (10)', 'panoramic', grid(5, 2), WIDE),
+  make('10-story-2-4-4', 'Editorial 2 + 4 + 4 (10)', 'editorial', rowBands([{ cols: 2, weight: 1.25 }, { cols: 4 }, { cols: 4 }])),
+  make('11-hero-left-10', 'Hero Left + 5×2 Grid (11)', 'hero', sideHero('left', 0.32, 5, 2), WIDE),
+  make('11-story-3-4-4', 'Editorial 3 + 4 + 4 (11)', 'editorial', rowBands([{ cols: 3, weight: 1.2 }, { cols: 4 }, { cols: 4 }])),
   make('12-grid-4x3', 'Grand Collage 4×3 (12)', 'mosaic', grid(4, 3)),
+  make('12-dual-3x2', 'Dual Page 3×2 + 3×2 (12)', 'symmetrical', [
+    f(0, 0, 0.16, 0.5), f(0.16, 0, 0.16, 0.5), f(0.32, 0, 0.16, 0.5),
+    f(0, 0.5, 0.16, 0.5), f(0.16, 0.5, 0.16, 0.5), f(0.32, 0.5, 0.16, 0.5),
+    f(0.52, 0, 0.16, 0.5), f(0.68, 0, 0.16, 0.5), f(0.84, 0, 0.16, 0.5),
+    f(0.52, 0.5, 0.16, 0.5), f(0.68, 0.5, 0.16, 0.5), f(0.84, 0.5, 0.16, 0.5),
+  ], WIDE),
+  make('13-hero-center-12', 'Center Hero + 12 Grid (13)', 'hero', [
+    f(0, 0, 0.16, 1 / 3), f(0.16, 0, 0.16, 1 / 3),
+    f(0, 1 / 3, 0.16, 1 / 3), f(0.16, 1 / 3, 0.16, 1 / 3),
+    f(0, 2 / 3, 0.16, 1 / 3), f(0.16, 2 / 3, 0.16, 1 / 3),
+    f(0.32, 0, 0.36, 1),
+    f(0.68, 0, 0.16, 1 / 3), f(0.84, 0, 0.16, 1 / 3),
+    f(0.68, 1 / 3, 0.16, 1 / 3), f(0.84, 1 / 3, 0.16, 1 / 3),
+    f(0.68, 2 / 3, 0.16, 1 / 3), f(0.84, 2 / 3, 0.16, 1 / 3),
+  ], WIDE),
+  make('13-story-3-5-5', 'Story Mosaic 3 + 5 + 5 (13)', 'mosaic', rowBands([{ cols: 3, weight: 1.25 }, { cols: 5 }, { cols: 5 }])),
+  make('14-grid-7x2', 'Panorama 7×2 Strip (14)', 'panoramic', grid(7, 2), WIDE),
+  make('14-story-4-5-5', 'Editorial 4 + 5 + 5 (14)', 'editorial', rowBands([{ cols: 4, weight: 1.15 }, { cols: 5 }, { cols: 5 }])),
+  make('15-grid-5x3', 'Grand Gallery 5×3 (15)', 'mosaic', grid(5, 3)),
+  make('15-hero-left-14', 'Story 5 + 5 + 5 w/ Hero (15)', 'editorial', rowBands([{ cols: 3, weight: 1.35 }, { cols: 6 }, { cols: 6 }])),
 ];
 
 export const PRESET_TABS: Array<{ id: string; label: string; match: (count: number) => boolean }> = [
@@ -235,4 +259,76 @@ export function classifyCanvasRatio(widthMm: number, heightMm: number): Supporte
   if (r >= 2.2) return 'panoramic';
   if (r >= 0.85) return 'square';
   return 'portrait';
+}
+
+/** Extract a reusable normalized LayoutPreset from existing spread photo frames */
+export function createPresetFromFrames(
+  name: string,
+  framesMm: Rect[],
+  container: Rect,
+  category: PresetCategory = 'editorial',
+  id?: string
+): LayoutPreset | null {
+  if (!framesMm.length || container.w <= 0 || container.h <= 0) return null;
+  const normalized: NormalizedFrame[] = framesMm.map((fr) => {
+    const x = Math.max(0, Math.min(1, (fr.x - container.x) / container.w));
+    const y = Math.max(0, Math.min(1, (fr.y - container.y) / container.h));
+    const w = Math.max(0.02, Math.min(1 - x, fr.w / container.w));
+    const h = Math.max(0.02, Math.min(1 - y, fr.h / container.h));
+    return {
+      x: Number(x.toFixed(4)),
+      y: Number(y.toFixed(4)),
+      w: Number(w.toFixed(4)),
+      h: Number(h.toFixed(4)),
+    };
+  });
+  return {
+    id: id || `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name: name.trim() || `Custom (${normalized.length} Photos)`,
+    photoCount: normalized.length,
+    category,
+    frames: normalized,
+    supportedRatios: ['panoramic', 'square', 'portrait'],
+  };
+}
+
+/** Validate & normalize imported custom preset JSON array */
+export function parseCustomPresetsJson(rawJson: string): LayoutPreset[] {
+  const parsed = JSON.parse(rawJson);
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  const validCategories = new Set<PresetCategory>(['symmetrical', 'asymmetrical', 'editorial', 'panoramic', 'mosaic', 'hero']);
+  const out: LayoutPreset[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || !Array.isArray(item.frames) || !item.frames.length) continue;
+    if (item.frames.length > 24) continue;
+    const frames: NormalizedFrame[] = [];
+    let ok = true;
+    for (const fr of item.frames) {
+      if (
+        typeof fr?.x !== 'number' || typeof fr?.y !== 'number' ||
+        typeof fr?.w !== 'number' || typeof fr?.h !== 'number' ||
+        fr.w <= 0 || fr.h <= 0 || fr.x < -0.01 || fr.y < -0.01 ||
+        fr.x + fr.w > 1.01 || fr.y + fr.h > 1.01
+      ) {
+        ok = false;
+        break;
+      }
+      frames.push({
+        x: Math.max(0, Math.min(1, fr.x)),
+        y: Math.max(0, Math.min(1, fr.y)),
+        w: Math.max(0.01, Math.min(1, fr.w)),
+        h: Math.max(0.01, Math.min(1, fr.h)),
+      });
+    }
+    if (!ok) continue;
+    out.push({
+      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `custom_${Date.now().toString(36)}_${out.length}`,
+      name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : `Imported (${frames.length})`,
+      photoCount: frames.length,
+      category: validCategories.has(item.category) ? item.category : 'editorial',
+      frames,
+      supportedRatios: ['panoramic', 'square', 'portrait'],
+    });
+  }
+  return out;
 }

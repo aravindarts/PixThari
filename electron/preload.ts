@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   ChapterRecord,
+  CustomPresetRecord,
   ExportOptions,
   ExportProgressEvent,
   ExportValidationResult,
@@ -9,7 +10,11 @@ import type {
   ProjectConfig,
   ProjectState,
   ProjectSummary,
+  ProofCommentRecord,
+  PsdImportReport,
+  SavedStyleRecord,
   SnapshotRecord,
+  SpreadElement,
   SpreadRecord,
 } from '../src/shared/types';
 
@@ -45,8 +50,28 @@ export interface AlbumApi {
   restoreSpreadFromSnapshot: (projectId: string, snapshotId: string, spreadId: string) => Promise<SpreadRecord | null>;
   pickExportFolder: () => Promise<string | null>;
   validateExport: (projectId: string, rangeStr: string, dpi: number) => Promise<ExportValidationResult>;
-  startExport: (projectId: string, opts: ExportOptions) => Promise<{ exportedCount: number; outputDir: string }>;
+  startExport: (projectId: string, opts: ExportOptions) => Promise<{ exportedCount: number; outputDir: string; cancelled?: boolean }>;
+  cancelExport: () => Promise<void>;
   onExportProgress: (cb: (ev: ExportProgressEvent) => void) => () => void;
+  checkMissingPhotos: (projectId: string) => Promise<{ missingIds: string[]; total: number }>;
+  relinkMissingFolder: (projectId: string) => Promise<{ relinked: number; photos: PhotoRecord[] }>;
+  importDecorationAsset: (projectId: string) => Promise<
+    | null
+    | { kind: 'svg'; name: string; svgMarkup: string }
+    | { kind: 'png'; name: string; imagePath: string; mediaUrl: string }
+  >;
+  saveCustomPreset: (projectId: string, preset: CustomPresetRecord) => Promise<CustomPresetRecord[]>;
+  deleteCustomPreset: (projectId: string, presetId: string) => Promise<CustomPresetRecord[]>;
+  exportCustomPresetsJson: (projectId: string) => Promise<string | null>;
+  importCustomPresetsJson: (projectId: string) => Promise<{ imported: number; customPresets: CustomPresetRecord[] } | null>;
+  saveStyle: (projectId: string, style: SavedStyleRecord) => Promise<SavedStyleRecord[]>;
+  deleteStyle: (projectId: string, styleId: string) => Promise<SavedStyleRecord[]>;
+  importPsd: (projectId: string, useRasterFallback?: boolean) => Promise<{ elements: SpreadElement[]; report: PsdImportReport } | null>;
+  exportProofingBundle: (projectId: string, password?: string) => Promise<{ htmlPath: string; spreadCount: number } | null>;
+  importProofingComments: (projectId: string) => Promise<{ imported: number; comments: ProofCommentRecord[] } | null>;
+  saveProofComment: (projectId: string, comment: ProofCommentRecord) => Promise<ProofCommentRecord[]>;
+  deleteProofComment: (projectId: string, commentId: string) => Promise<ProofCommentRecord[]>;
+  exportPortableProject: (projectId: string) => Promise<string | null>;
   onMenuUndo: (cb: () => void) => () => void;
   onMenuRedo: (cb: () => void) => () => void;
   openPath: (targetPath: string) => Promise<void>;
@@ -76,11 +101,27 @@ const api: AlbumApi = {
   pickExportFolder: () => ipcRenderer.invoke('export:pickFolder'),
   validateExport: (id, rangeStr, dpi) => ipcRenderer.invoke('export:validate', id, rangeStr, dpi),
   startExport: (id, opts) => ipcRenderer.invoke('export:start', id, opts),
+  cancelExport: () => ipcRenderer.invoke('export:cancel'),
   onExportProgress: (cb) => {
     const handler = (_: unknown, ev: ExportProgressEvent) => cb(ev);
     ipcRenderer.on('export:progress', handler);
     return () => ipcRenderer.removeListener('export:progress', handler);
   },
+  checkMissingPhotos: (id) => ipcRenderer.invoke('photos:checkMissing', id),
+  relinkMissingFolder: (id) => ipcRenderer.invoke('photos:relinkFolder', id),
+  importDecorationAsset: (id) => ipcRenderer.invoke('assets:importDecoration', id),
+  saveCustomPreset: (id, preset) => ipcRenderer.invoke('presets:saveCustom', id, preset),
+  deleteCustomPreset: (id, presetId) => ipcRenderer.invoke('presets:deleteCustom', id, presetId),
+  exportCustomPresetsJson: (id) => ipcRenderer.invoke('presets:exportJson', id),
+  importCustomPresetsJson: (id) => ipcRenderer.invoke('presets:importJson', id),
+  saveStyle: (id, style) => ipcRenderer.invoke('styles:save', id, style),
+  deleteStyle: (id, styleId) => ipcRenderer.invoke('styles:delete', id, styleId),
+  importPsd: (id, fallback = true) => ipcRenderer.invoke('psd:import', id, fallback),
+  exportProofingBundle: (id, password) => ipcRenderer.invoke('proofing:export', id, password),
+  importProofingComments: (id) => ipcRenderer.invoke('proofing:importComments', id),
+  saveProofComment: (id, c) => ipcRenderer.invoke('proofing:saveComment', id, c),
+  deleteProofComment: (id, cid) => ipcRenderer.invoke('proofing:deleteComment', id, cid),
+  exportPortableProject: (id) => ipcRenderer.invoke('project:exportPortable', id),
   onMenuUndo: (cb) => {
     const handler = () => cb();
     ipcRenderer.on('menu:undo', handler);

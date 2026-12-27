@@ -8,10 +8,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   ChapterRecord,
+  CustomPresetRecord,
   ExportJobRecord,
   PhotoRecord,
   ProjectConfig,
   ProjectState,
+  ProofCommentRecord,
+  SavedStyleRecord,
   SnapshotDiffItem,
   SnapshotRecord,
   SpreadRecord,
@@ -154,6 +157,33 @@ CREATE TABLE IF NOT EXISTS export_jobs (
   status         TEXT NOT NULL,
   created_at     TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS custom_presets (
+  id                TEXT PRIMARY KEY,
+  name              TEXT NOT NULL,
+  photo_count       INTEGER NOT NULL,
+  category          TEXT NOT NULL,
+  frames_json       TEXT NOT NULL,
+  supported_ratios  TEXT NOT NULL,
+  created_at        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS saved_styles (
+  id            TEXT PRIMARY KEY,
+  name          TEXT NOT NULL,
+  payload_json  TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS proofing_comments (
+  id          TEXT PRIMARY KEY,
+  spread_id   TEXT NOT NULL,
+  author      TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  kind        TEXT NOT NULL DEFAULT 'comment',
+  resolved    INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL
+);
 `;
 
 export function spreadDigest(sp: SpreadRecord): string {
@@ -165,6 +195,7 @@ export class ProjectDatabase {
   public readonly db: DatabaseSync;
   public readonly folderPath: string;
   public readonly projectId: string;
+  public readonly recoveredFromCrash: boolean;
 
   constructor(folderPath: string, projectId?: string) {
     this.folderPath = folderPath;
@@ -175,12 +206,20 @@ export class ProjectDatabase {
     const dbPath = path.join(folderPath, 'project.sqlite');
     this.db = new DatabaseSync(dbPath);
     this.db.exec(SCHEMA_SQL);
-    // Safe migration for existing projects created before Layout Presets
+    // Safe additive migrations for existing v1 projects
     try {
       this.db.exec(`ALTER TABLE spread_variants ADD COLUMN active_preset_id TEXT`);
     } catch {
       // Column already exists
     }
+    try {
+      this.db.exec(`ALTER TABLE spread_variants ADD COLUMN background_json TEXT`);
+    } catch {
+      // Column already exists
+    }
+
+    const prevSession = this.db.prepare(`SELECT value FROM meta WHERE key = 'session_active'`).get() as { value: string } | undefined;
+    this.recoveredFromCrash = prevSession?.value === '1';
 
     const existingId = this.db.prepare(`SELECT value FROM meta WHERE key = 'project_id'`).get() as { value: string } | undefined;
     if (existingId) {
@@ -188,8 +227,8 @@ export class ProjectDatabase {
     } else {
       this.projectId = projectId || makeId('proj');
       this.db.prepare(`INSERT INTO meta (key, value) VALUES ('project_id', ?)`).run(this.projectId);
-      this.db.prepare(`INSERT INTO meta (key, value) VALUES ('schema_version', '1')`).run();
     }
+    this.db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '2')`).run();
     this.db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('session_active', '1')`).run();
   }
 
@@ -321,6 +360,7 @@ export class ProjectDatabase {
         trees: JSON.parse(v.trees_json),
         elements: JSON.parse(v.elements_json),
         photoStyles: JSON.parse(v.photo_styles_json || '{}'),
+        background: v.background_json ? JSON.parse(v.background_json) : null,
         activePresetId: v.active_preset_id ?? null,
         layoutScore: v.layout_score_json ? JSON.parse(v.layout_score_json) : null,
         revision: v.revision,
@@ -362,7 +402,78 @@ export class ProjectDatabase {
       spreads,
       snapshots,
       exportJobs,
+      customPresets: this.listCustomPresets(),
+      savedStyles: this.listSavedStyles(),
+      proofComments: this.listProofComments(),
+      recoveredFromCrash: this.recoveredFromCrash,
     };
+  }
+
+  public listCustomPresets(): CustomPresetRecord[] {
+    return (this.db.prepare(`SELECT * FROM custom_presets ORDER BY created_at DESC`).all() as any[]).map((r) => ({
+      id: r.id,
+      name: r.name,
+      photoCount: r.photo_count,
+      category: r.category,
+      frames: JSON.parse(r.frames_json),
+      supportedRatios: JSON.parse(r.supported_ratios),
+      isCustom: true,
+      createdAt: r.created_at,
+    }));
+  }
+
+  public upsertCustomPreset(p: CustomPresetRecord): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO custom_presets (id, name, photo_count, category, frames_json, supported_ratios, created_at)
+         VALUES (?,?,?,?,?,?,?)`
+      )
+      .run(p.id, p.name, p.photoCount, p.category, JSON.stringify(p.frames), JSON.stringify(p.supportedRatios), p.createdAt);
+  }
+
+  public deleteCustomPreset(id: string): void {
+    this.db.prepare(`DELETE FROM custom_presets WHERE id = ?`).run(id);
+  }
+
+  public listSavedStyles(): SavedStyleRecord[] {
+    return (this.db.prepare(`SELECT * FROM saved_styles ORDER BY created_at DESC`).all() as any[]).map((r) => ({
+      id: r.id,
+      name: r.name,
+      payload: JSON.parse(r.payload_json),
+      createdAt: r.created_at,
+    }));
+  }
+
+  public upsertSavedStyle(s: SavedStyleRecord): void {
+    this.db
+      .prepare(`INSERT OR REPLACE INTO saved_styles (id, name, payload_json, created_at) VALUES (?,?,?,?)`)
+      .run(s.id, s.name, JSON.stringify(s.payload), s.createdAt);
+  }
+
+  public deleteSavedStyle(id: string): void {
+    this.db.prepare(`DELETE FROM saved_styles WHERE id = ?`).run(id);
+  }
+
+  public listProofComments(): ProofCommentRecord[] {
+    return (this.db.prepare(`SELECT * FROM proofing_comments ORDER BY created_at ASC`).all() as any[]).map((r) => ({
+      id: r.id,
+      spreadId: r.spread_id,
+      author: r.author,
+      body: r.body,
+      kind: r.kind,
+      resolved: Boolean(r.resolved),
+      createdAt: r.created_at,
+    }));
+  }
+
+  public upsertProofComment(c: ProofCommentRecord): void {
+    this.db
+      .prepare(`INSERT OR REPLACE INTO proofing_comments (id, spread_id, author, body, kind, resolved, created_at) VALUES (?,?,?,?,?,?,?)`)
+      .run(c.id, c.spreadId, c.author, c.body, c.kind, c.resolved ? 1 : 0, c.createdAt);
+  }
+
+  public deleteProofComment(id: string): void {
+    this.db.prepare(`DELETE FROM proofing_comments WHERE id = ?`).run(id);
   }
 
   public saveMutableState(config: ProjectConfig, chapters: ChapterRecord[], spreads: SpreadRecord[]): void {
@@ -409,8 +520,8 @@ export class ProjectDatabase {
         `INSERT INTO spread_variants (
           id, spread_id, variant_index, label, editor_mode, style_mode, sheet_split, margins_linked,
           margins_json, gap_mm, bg_hex, shuffle_seed, trees_json, elements_json, photo_styles_json,
-          active_preset_id, layout_score_json, revision, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          background_json, active_preset_id, layout_score_json, revision, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       );
       const insRef = this.db.prepare(
         `INSERT OR IGNORE INTO spread_photo_refs (spread_id, variant_index, photo_id) VALUES (?,?,?)`
@@ -426,6 +537,7 @@ export class ProjectDatabase {
             v.sheetSplit ? 1 : 0, v.marginsLinked ? 1 : 0,
             JSON.stringify(v.margins), v.gapMm, v.bgHex, v.shuffleSeed || 0,
             JSON.stringify(v.trees), JSON.stringify(v.elements), JSON.stringify(v.photoStyles || {}),
+            v.background ? JSON.stringify(v.background) : null,
             v.activePresetId ?? null, v.layoutScore ? JSON.stringify(v.layoutScore) : null, v.revision || 1, now
           );
           for (const pid of getPlacedPhotoIds(v)) {
@@ -546,7 +658,7 @@ export class ProjectDatabase {
     const spreadCount = (this.db.prepare(`SELECT COUNT(*) AS c FROM spreads`).get() as { c: number }).c;
     const manifest = {
       id: this.projectId,
-      schemaVersion: 1,
+      schemaVersion: 2,
       name: cfg.name,
       status: cfg.status,
       unit: cfg.unit,

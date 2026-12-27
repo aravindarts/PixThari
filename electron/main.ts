@@ -16,12 +16,26 @@ import { z } from 'zod';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+import JSZip from 'jszip';
 import { ProjectDatabase, type RegistryEntry } from './db';
-import { convertBufferFormat, detectDuplicateGroups, ingestImageFile, renderSpreadHighRes } from './imaging';
+import { convertBufferFormat, detectDuplicateGroups, ingestImageFile, renderSpreadHighRes, splitSpreadBufferToPages } from './imaging';
 import { buildPrintPdf } from './pdfExport';
+import { importPsdAsSpreadElements } from './psdImport';
+import { buildOfflineProofingBundle } from './proofingExport';
 import { CHAPTER_COLORS, SPREAD_PRESETS, makeId, mmToPx, parseSpreadRange } from '../src/shared/units';
 import { getPlacedPhotoIds, resolveVariantElements } from '../src/shared/layoutEngine';
-import type { ExportOptions, ExportValidationResult, ProjectConfig, ProjectSummary, SpreadRecord } from '../src/shared/types';
+import { parseCustomPresetsJson } from '../src/shared/layoutPresets';
+import { sanitizeSvgMarkup } from '../src/shared/decorations';
+import type {
+  CustomPresetRecord,
+  ExportOptions,
+  ExportValidationResult,
+  ProjectConfig,
+  ProjectSummary,
+  ProofCommentRecord,
+  SavedStyleRecord,
+  SpreadRecord,
+} from '../src/shared/types';
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
@@ -30,6 +44,7 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow: BrowserWindow | null = null;
 const openDbs = new Map<string, ProjectDatabase>();
 let importCancelRequested = false;
+let exportCancelRequested = false;
 
 function projectsRoot(): string {
   const dir = path.join(app.getPath('documents'), 'PixThari Projects');
@@ -145,16 +160,20 @@ function setupMediaProtocol(): void {
       if (parts.length !== 2) return new Response('Bad Request', { status: 400 });
       const kind = parts[0];
       const file = decodeURIComponent(parts[1]);
-      if ((kind !== 'thumbs' && kind !== 'previews') || file.includes('..') || file.includes('/') || file.includes('\\')) {
+      if ((kind !== 'thumbs' && kind !== 'previews' && kind !== 'assets') || file.includes('..') || file.includes('/') || file.includes('\\')) {
         return new Response('Forbidden', { status: 403 });
       }
       const db = getDb(projectId);
-      const fullPath = path.join(db.folderPath, 'cache', kind, file);
+      const fullPath = kind === 'assets'
+        ? path.join(db.folderPath, 'assets', file)
+        : path.join(db.folderPath, 'cache', kind, file);
       if (!fs.existsSync(fullPath)) return new Response('Not Found', { status: 404 });
       const buf = fs.readFileSync(fullPath);
+      const ext = path.extname(file).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.svg' ? 'image/svg+xml' : 'image/webp';
       return new Response(buf, {
         headers: {
-          'Content-Type': 'image/webp',
+          'Content-Type': mime,
           'Cache-Control': 'private, max-age=3600',
           'Access-Control-Allow-Origin': '*',
         },
@@ -570,64 +589,352 @@ function registerIpc(): void {
     return { indices, blockers, warnings, pixelWidth, pixelHeight, megapixels: Number(((pixelWidth * pixelHeight) / 1e6).toFixed(2)) };
   });
 
+  ipcMain.handle('export:cancel', () => {
+    exportCancelRequested = true;
+  });
+
   ipcMain.handle('export:start', async (_e, projectId: string, opts: ExportOptions) => {
     const db = getDb(projectId);
     const st = db.getFullState();
     const indices = parseSpreadRange(opts.rangeStr, st.spreads.length);
     const photosById = new Map(st.photos.map((p) => [p.id, p]));
     fs.mkdirSync(opts.outputDir, { recursive: true });
+    exportCancelRequested = false;
 
     db.createSnapshot(`Pre-export (${opts.format.toUpperCase()} @ ${opts.dpi} DPI)`, 'pre_export', st.spreads, st.chapters);
 
-    const pdfPages = [];
+    const pageMode = opts.pageMode || 'spreads';
+    const tpl = (opts.filenameTemplate || '{prefix}_{index}').trim();
+    const safeProject = st.config.name.replace(/[^a-z0-9_-]+/gi, '_').slice(0, 32) || 'album';
+    const formatName = (spreadNum: number, pageLabel: string) =>
+      tpl
+        .replace(/\{project\}/g, safeProject)
+        .replace(/\{prefix\}/g, opts.prefix || 'Spread')
+        .replace(/\{index\}/g, String(spreadNum).padStart(2, '0'))
+        .replace(/\{page\}/g, pageLabel)
+        .replace(/\{dpi\}/g, String(opts.dpi));
+
+    const zip = opts.zipOutput ? new JSZip() : null;
+    const pdfPages: Array<{ jpegBytes: Buffer; widthMm: number; heightMm: number; bleedMm: number }> = [];
+    let exportedCount = 0;
+
     for (let i = 0; i < indices.length; i++) {
+      if (exportCancelRequested) break;
       const idx = indices[i];
       const sp = st.spreads[idx];
       const v = sp.variants[sp.activeVariant] || sp.variants[0];
       mainWindow?.webContents.send('export:progress', {
         current: i,
         total: indices.length,
-        message: `Rendering spread ${i + 1} / ${indices.length} with Sharp @ ${opts.dpi} DPI…`,
+        message: `Rendering spread ${i + 1} / ${indices.length} @ ${opts.dpi} DPI…`,
       });
       const rendered = await renderSpreadHighRes(st.config, v, photosById, opts.dpi, opts.colorIcc);
-      if (opts.format === 'pdf') {
-        pdfPages.push({
-          jpegBytes: rendered.buffer,
-          widthMm: st.config.trimWidthMm + st.config.bleedMm * 2,
-          heightMm: st.config.trimHeightMm + st.config.bleedMm * 2,
-          bleedMm: st.config.bleedMm,
-        });
+      const ext = opts.format === 'jpeg' ? 'jpg' : opts.format;
+
+      if (pageMode === 'pages') {
+        const split = await splitSpreadBufferToPages(rendered.buffer, rendered.pixelWidth, rendered.pixelHeight, opts.dpi);
+        if (opts.format === 'pdf') {
+          pdfPages.push({
+            jpegBytes: split.left,
+            widthMm: (st.config.trimWidthMm + st.config.bleedMm * 2) / 2,
+            heightMm: st.config.trimHeightMm + st.config.bleedMm * 2,
+            bleedMm: st.config.bleedMm,
+          });
+          pdfPages.push({
+            jpegBytes: split.right,
+            widthMm: (st.config.trimWidthMm + st.config.bleedMm * 2) / 2,
+            heightMm: st.config.trimHeightMm + st.config.bleedMm * 2,
+            bleedMm: st.config.bleedMm,
+          });
+        } else {
+          const leftBuf = await convertBufferFormat(split.left, opts.format, opts.quality, opts.dpi);
+          const rightBuf = await convertBufferFormat(split.right, opts.format, opts.quality, opts.dpi);
+          const nameL = `${formatName(idx + 1, 'L')}_p${String(idx * 2 + 1).padStart(2, '0')}.${ext}`;
+          const nameR = `${formatName(idx + 1, 'R')}_p${String(idx * 2 + 2).padStart(2, '0')}.${ext}`;
+          if (zip) {
+            zip.file(nameL, leftBuf);
+            zip.file(nameR, rightBuf);
+          } else {
+            fs.writeFileSync(path.join(opts.outputDir, nameL), leftBuf);
+            fs.writeFileSync(path.join(opts.outputDir, nameR), rightBuf);
+          }
+        }
+        exportedCount += 2;
       } else {
-        const outBuf = await convertBufferFormat(rendered.buffer, opts.format, opts.quality, opts.dpi);
-        const ext = opts.format === 'jpeg' ? 'jpg' : opts.format;
-        fs.writeFileSync(path.join(opts.outputDir, `${opts.prefix}_${String(idx + 1).padStart(2, '0')}.${ext}`), outBuf);
+        if (opts.format === 'pdf') {
+          pdfPages.push({
+            jpegBytes: rendered.buffer,
+            widthMm: st.config.trimWidthMm + st.config.bleedMm * 2,
+            heightMm: st.config.trimHeightMm + st.config.bleedMm * 2,
+            bleedMm: st.config.bleedMm,
+          });
+        } else {
+          const outBuf = await convertBufferFormat(rendered.buffer, opts.format, opts.quality, opts.dpi);
+          const fname = `${formatName(idx + 1, 'spread')}.${ext}`;
+          if (zip) zip.file(fname, outBuf);
+          else fs.writeFileSync(path.join(opts.outputDir, fname), outBuf);
+        }
+        exportedCount += 1;
       }
     }
 
-    if (opts.format === 'pdf' && pdfPages.length) {
+    if (!exportCancelRequested && opts.format === 'pdf' && pdfPages.length) {
       const pdfBytes = await buildPrintPdf(pdfPages, st.config.name);
-      fs.writeFileSync(path.join(opts.outputDir, `${opts.prefix}_album.pdf`), pdfBytes);
+      const pdfName = `${opts.prefix || safeProject}_${pageMode === 'pages' ? 'pages' : 'spreads'}.pdf`;
+      if (zip) zip.file(pdfName, Buffer.from(pdfBytes));
+      else fs.writeFileSync(path.join(opts.outputDir, pdfName), pdfBytes);
     }
 
-    db.recordExportJob({
-      id: makeId('exp'),
-      outputDir: opts.outputDir,
-      format: opts.format,
-      dpi: opts.dpi,
-      colorIcc: opts.colorIcc,
-      spreadRange: opts.rangeStr,
-      status: 'completed',
-      createdAt: new Date().toISOString(),
-    });
-    st.config.status = 'exported';
-    db.saveMutableState(st.config, st.chapters, st.spreads);
+    if (!exportCancelRequested && zip) {
+      mainWindow?.webContents.send('export:progress', {
+        current: indices.length,
+        total: indices.length,
+        message: 'Packaging complete album ZIP archive…',
+      });
+      const zipBuf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 5 } });
+      fs.writeFileSync(path.join(opts.outputDir, `${opts.prefix || safeProject}_album.zip`), zipBuf);
+    }
+
+    if (!exportCancelRequested) {
+      db.recordExportJob({
+        id: makeId('exp'),
+        outputDir: opts.outputDir,
+        format: opts.format,
+        dpi: opts.dpi,
+        colorIcc: opts.colorIcc,
+        spreadRange: opts.rangeStr,
+        status: 'completed',
+        createdAt: new Date().toISOString(),
+      });
+      st.config.status = 'exported';
+      db.saveMutableState(st.config, st.chapters, st.spreads);
+    }
 
     mainWindow?.webContents.send('export:progress', {
-      current: indices.length,
+      current: exportCancelRequested ? 0 : indices.length,
       total: indices.length,
-      message: `Exported ${indices.length} spread(s) to ${opts.outputDir}`,
+      message: exportCancelRequested ? 'Export cancelled' : `Exported ${exportedCount} file(s) to ${opts.outputDir}`,
     });
-    return { exportedCount: indices.length, outputDir: opts.outputDir };
+    return { exportedCount, outputDir: opts.outputDir, cancelled: exportCancelRequested };
+  });
+
+  // ─── Missing Photo Detection & Relinking ───────────────────────────────────
+  ipcMain.handle('photos:checkMissing', (_e, projectId: string) => {
+    const db = getDb(projectId);
+    const st = db.getFullState();
+    const missingIds: string[] = [];
+    for (const p of st.photos) {
+      const exists = fs.existsSync(p.originalPath);
+      if (!exists !== p.isMissing) db.updatePhotoPatch(p.id, { isMissing: !exists });
+      if (!exists) missingIds.push(p.id);
+    }
+    return { missingIds, total: st.photos.length };
+  });
+
+  ipcMain.handle('photos:relinkFolder', async (_e, projectId: string) => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Select Folder Containing Moved Original Photos',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || !res.filePaths[0]) return { relinked: 0, photos: [] };
+    const rootDir = res.filePaths[0];
+    const db = getDb(projectId);
+    const st = db.getFullState();
+    const fileIndex = new Map<string, string>();
+    const walk = (dir: string, depth = 0) => {
+      if (depth > 4) return;
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) walk(full, depth + 1);
+        else fileIndex.set(ent.name.toLowerCase(), full);
+      }
+    };
+    walk(rootDir);
+    let relinked = 0;
+    for (const p of st.photos) {
+      if (!fs.existsSync(p.originalPath)) {
+        const found = fileIndex.get(p.filename.toLowerCase());
+        if (found) {
+          db.updatePhotoPatch(p.id, { originalPath: found, isMissing: false });
+          relinked += 1;
+        }
+      }
+    }
+    return { relinked, photos: db.getFullState().photos };
+  });
+
+  // ─── Import Custom PNG / Sanitized SVG Decoration ─────────────────────────
+  ipcMain.handle('assets:importDecoration', async (_e, projectId: string) => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Import Transparent PNG or SVG Decoration',
+      filters: [{ name: 'Decorations', extensions: ['png', 'svg'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const src = res.filePaths[0];
+    const ext = path.extname(src).toLowerCase();
+    const name = path.basename(src, ext);
+    if (ext === '.svg') {
+      const raw = fs.readFileSync(src, 'utf-8');
+      const clean = sanitizeSvgMarkup(raw);
+      if (!clean) throw new Error('Invalid or unsafe SVG file.');
+      return { kind: 'svg' as const, name, svgMarkup: clean };
+    }
+    const db = getDb(projectId);
+    const assetsDir = path.join(db.folderPath, 'assets');
+    fs.mkdirSync(assetsDir, { recursive: true });
+    const fname = `${makeId('deco')}.png`;
+    const dest = path.join(assetsDir, fname);
+    fs.copyFileSync(src, dest);
+    return {
+      kind: 'png' as const,
+      name,
+      imagePath: dest,
+      mediaUrl: `media://${encodeURIComponent(projectId)}/assets/${encodeURIComponent(fname)}`,
+    };
+  });
+
+  // ─── Custom Presets & Saved Styles ────────────────────────────────────────
+  ipcMain.handle('presets:saveCustom', (_e, projectId: string, preset: CustomPresetRecord) => {
+    const db = getDb(projectId);
+    db.upsertCustomPreset(preset);
+    return db.listCustomPresets();
+  });
+
+  ipcMain.handle('presets:deleteCustom', (_e, projectId: string, presetId: string) => {
+    const db = getDb(projectId);
+    db.deleteCustomPreset(presetId);
+    return db.listCustomPresets();
+  });
+
+  ipcMain.handle('presets:exportJson', async (_e, projectId: string) => {
+    const db = getDb(projectId);
+    const custom = db.listCustomPresets();
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      title: 'Export Custom Layout Presets',
+      defaultPath: 'custom-layout-presets.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    fs.writeFileSync(res.filePath, JSON.stringify(custom, null, 2), 'utf-8');
+    return res.filePath;
+  });
+
+  ipcMain.handle('presets:importJson', async (_e, projectId: string) => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Import Custom Layout Presets JSON',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const raw = fs.readFileSync(res.filePaths[0], 'utf-8');
+    const parsed = parseCustomPresetsJson(raw);
+    const db = getDb(projectId);
+    for (const p of parsed) {
+      db.upsertCustomPreset({ ...p, isCustom: true, createdAt: new Date().toISOString() });
+    }
+    return { imported: parsed.length, customPresets: db.listCustomPresets() };
+  });
+
+  ipcMain.handle('styles:save', (_e, projectId: string, style: SavedStyleRecord) => {
+    const db = getDb(projectId);
+    db.upsertSavedStyle(style);
+    return db.listSavedStyles();
+  });
+
+  ipcMain.handle('styles:delete', (_e, projectId: string, styleId: string) => {
+    const db = getDb(projectId);
+    db.deleteSavedStyle(styleId);
+    return db.listSavedStyles();
+  });
+
+  // ─── Phased PSD Import ────────────────────────────────────────────────────
+  ipcMain.handle('psd:import', async (_e, projectId: string, useRasterFallback = true) => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Import Layered Photoshop Document (.psd)',
+      filters: [{ name: 'Photoshop PSD', extensions: ['psd'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const db = getDb(projectId);
+    const st = db.getFullState();
+    const assetsDir = path.join(db.folderPath, 'assets');
+    const out = await importPsdAsSpreadElements(res.filePaths[0], assetsDir, st.config, useRasterFallback);
+    return out;
+  });
+
+  // ─── Offline Client Proofing Bundle ───────────────────────────────────────
+  ipcMain.handle('proofing:export', async (_e, projectId: string, password?: string) => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Choose Output Folder for Offline Proofing Bundle',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const db = getDb(projectId);
+    const st = db.getFullState();
+    const outDir = path.join(res.filePaths[0], `${st.config.name.replace(/[^a-z0-9_-]+/gi, '_')}_Proof`);
+    const result = await buildOfflineProofingBundle(st.config, st.spreads, st.photos, {
+      outputDir: outDir,
+      password,
+      dpi: 80,
+      existingComments: st.proofComments,
+    });
+    return result;
+  });
+
+  ipcMain.handle('proofing:importComments', async (_e, projectId: string) => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Import Client Proofing Feedback JSON',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const raw = JSON.parse(fs.readFileSync(res.filePaths[0], 'utf-8'));
+    const list: ProofCommentRecord[] = Array.isArray(raw?.comments) ? raw.comments : [];
+    const db = getDb(projectId);
+    for (const c of list) {
+      if (c && c.id && c.spreadId && c.body) db.upsertProofComment(c);
+    }
+    return { imported: list.length, comments: db.listProofComments() };
+  });
+
+  ipcMain.handle('proofing:saveComment', (_e, projectId: string, comment: ProofCommentRecord) => {
+    const db = getDb(projectId);
+    db.upsertProofComment(comment);
+    return db.listProofComments();
+  });
+
+  ipcMain.handle('proofing:deleteComment', (_e, projectId: string, commentId: string) => {
+    const db = getDb(projectId);
+    db.deleteProofComment(commentId);
+    return db.listProofComments();
+  });
+
+  // ─── Portable Project Archive Export ──────────────────────────────────────
+  ipcMain.handle('project:exportPortable', async (_e, projectId: string) => {
+    const db = getDb(projectId);
+    const st = db.getFullState();
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      title: 'Export Portable Project Backup (.zip)',
+      defaultPath: `${st.config.name.replace(/[^a-z0-9_-]+/gi, '_')}_portable.zip`,
+      filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    const backupSql = db.createBackupCopy();
+    const zip = new JSZip();
+    zip.file('project.sqlite', fs.readFileSync(backupSql));
+    const mfPath = path.join(db.folderPath, 'manifest.json');
+    if (fs.existsSync(mfPath)) zip.file('manifest.json', fs.readFileSync(mfPath));
+    const assetsDir = path.join(db.folderPath, 'assets');
+    if (fs.existsSync(assetsDir)) {
+      for (const f of fs.readdirSync(assetsDir)) {
+        const fp = path.join(assetsDir, f);
+        if (fs.statSync(fp).isFile()) zip.file(`assets/${f}`, fs.readFileSync(fp));
+      }
+    }
+    const out = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    fs.writeFileSync(res.filePath, out);
+    return res.filePath;
   });
 
   ipcMain.handle('system:openPath', async (_e, targetPath: string) => {

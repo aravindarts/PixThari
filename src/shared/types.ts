@@ -5,9 +5,50 @@ export type EditorMode = 'reactive' | 'free';
 export type StyleMode = 'fit' | 'expand';
 export type SpreadKind = 'spread' | 'blank' | 'cover';
 export type ExportFormat = 'jpeg' | 'png' | 'tiff' | 'pdf';
+export type ExportPageMode = 'spreads' | 'pages';
 export type ColorProfile = 'srgb' | 'adobergb' | 'prophoto';
 export type SplitAxis = 'H' | 'V';
 export type DropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
+export type FitMode = 'fill' | 'fit' | 'stretch';
+export type BlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten' | 'soft-light';
+export type MaskShape = 'none' | 'rounded' | 'circle' | 'ellipse' | 'heart' | 'arch' | 'diamond' | 'soft-edge';
+export type PhotoEffectKind = 'none' | 'polaroid' | 'torn-paper' | 'hanging' | 'photo-corners' | 'film-strip' | 'vintage' | 'floating';
+export type ShapeKind = 'rect' | 'circle' | 'ellipse' | 'line' | 'divider' | 'frame';
+
+export interface PhotoAdjustments {
+  brightness: number;   // -100..100 (0 = neutral)
+  contrast: number;     // -100..100
+  saturation: number;   // -100..100
+  exposure: number;     // -100..100
+  temperature: number;  // -100..100 (cool..warm)
+  tint: number;         // -100..100 (green..magenta)
+  highlights: number;   // -100..100
+  shadows: number;      // -100..100
+  grayscale: number;    // 0..100
+  sepia: number;        // 0..100
+  vignette: number;     // 0..100
+  blur: number;         // 0..20 px
+  sharpen: number;      // 0..100
+}
+
+export interface ShadowStyle {
+  enabled: boolean;
+  color: string;
+  blurMm: number;
+  offsetXMm: number;
+  offsetYMm: number;
+  opacity: number; // 0..1
+}
+
+export interface BackgroundSpec {
+  kind: 'solid' | 'linear-gradient' | 'radial-gradient' | 'texture' | 'image';
+  color: string;
+  color2?: string;
+  angle?: number;       // degrees for linear gradient
+  textureId?: string;
+  imagePath?: string;   // local absolute or data/media URL
+  opacity?: number;     // 0..1
+}
 
 export interface Margins {
   top: number;
@@ -187,6 +228,20 @@ export interface FreePhotoElement extends Rect {
   cropPanX?: number; // [-1..1] non-destructive pan inside frame
   cropPanY?: number; // [-1..1] non-destructive pan inside frame
   cropZoom?: number; // [1..4] non-destructive zoom factor inside frame
+  // Pro Studio optional fields (fully backward-compatible with v1 projects)
+  name?: string;
+  visible?: boolean;
+  locked?: boolean;
+  groupId?: string | null;
+  opacity?: number; // 0..1
+  blendMode?: BlendMode;
+  fitMode?: FitMode;
+  flipX?: boolean;
+  flipY?: boolean;
+  shadow?: ShadowStyle;
+  mask?: MaskShape;
+  effect?: PhotoEffectKind;
+  adjustments?: Partial<PhotoAdjustments>;
 }
 
 export interface TextElement extends Rect {
@@ -196,13 +251,61 @@ export interface TextElement extends Rect {
   fontFamily: string;
   fontSizeMm: number;
   fontWeight: string;
+  fontStyle?: 'normal' | 'italic';
   align: 'left' | 'center' | 'right';
   color: string;
   rotation: number;
   lineHeight?: number;
+  // Pro Studio optional fields
+  name?: string;
+  visible?: boolean;
+  locked?: boolean;
+  groupId?: string | null;
+  opacity?: number;
+  blendMode?: BlendMode;
+  bgColor?: string | null;
+  paddingMm?: number;
+  shadow?: ShadowStyle;
 }
 
-export type SpreadElement = FreePhotoElement | TextElement;
+export interface ShapeElement extends Rect {
+  id: string;
+  kind: 'shape';
+  shapeType: ShapeKind;
+  fill: string;
+  stroke: string;
+  strokeWidthMm: number;
+  cornerRadiusMm: number;
+  rotation: number;
+  opacity?: number;
+  blendMode?: BlendMode;
+  shadow?: ShadowStyle;
+  name?: string;
+  visible?: boolean;
+  locked?: boolean;
+  groupId?: string | null;
+}
+
+export interface DecorationElement extends Rect {
+  id: string;
+  kind: 'decoration';
+  assetId?: string;
+  svgMarkup?: string; // sanitized SVG
+  imagePath?: string; // optional imported transparent PNG path
+  tint?: string | null;
+  rotation: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  opacity?: number;
+  blendMode?: BlendMode;
+  shadow?: ShadowStyle;
+  name?: string;
+  visible?: boolean;
+  locked?: boolean;
+  groupId?: string | null;
+}
+
+export type SpreadElement = FreePhotoElement | TextElement | ShapeElement | DecorationElement;
 
 export interface SpreadVariant {
   id: string;
@@ -227,6 +330,7 @@ export interface SpreadVariant {
   };
   elements: SpreadElement[];
   photoStyles: Record<string, PhotoStyle>;
+  background?: BackgroundSpec | null;
   activePresetId?: string | null;
   layoutScore: ScoreBreakdown | null;
   revision: number;
@@ -271,6 +375,50 @@ export interface ExportJobRecord {
   createdAt: string;
 }
 
+export interface SavedStylePayload {
+  borderWidthMm?: number;
+  borderColor?: string;
+  cornerRadiusMm?: number;
+  opacity?: number;
+  blendMode?: BlendMode;
+  shadow?: ShadowStyle;
+  mask?: MaskShape;
+  effect?: PhotoEffectKind;
+  adjustments?: Partial<PhotoAdjustments>;
+}
+
+export interface SavedStyleRecord {
+  id: string;
+  name: string;
+  payload: SavedStylePayload;
+  createdAt: string;
+}
+
+export interface CustomPresetRecord extends LayoutPreset {
+  isCustom: true;
+  createdAt: string;
+}
+
+export interface ProofCommentRecord {
+  id: string;
+  spreadId: string;
+  author: string;
+  body: string;
+  kind: 'comment' | 'change_request' | 'approval';
+  resolved: boolean;
+  createdAt: string;
+}
+
+export interface PsdImportReport {
+  filename: string;
+  widthPx: number;
+  heightPx: number;
+  importedLayers: number;
+  rasterizedFallbackUsed: boolean;
+  warnings: string[];
+  unsupportedFeatures: string[];
+}
+
 export interface ProjectState {
   id: string;
   folderPath: string;
@@ -280,6 +428,10 @@ export interface ProjectState {
   spreads: SpreadRecord[];
   snapshots: SnapshotRecord[];
   exportJobs: ExportJobRecord[];
+  customPresets?: CustomPresetRecord[];
+  savedStyles?: SavedStyleRecord[];
+  proofComments?: ProofCommentRecord[];
+  recoveredFromCrash?: boolean;
 }
 
 export interface ExportValidationResult {
@@ -299,6 +451,9 @@ export interface ExportOptions {
   quality: number;
   rangeStr: string;
   prefix: string;
+  pageMode?: ExportPageMode;
+  zipOutput?: boolean;
+  filenameTemplate?: string;
 }
 
 export interface ExportProgressEvent {

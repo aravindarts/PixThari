@@ -4,6 +4,7 @@
  */
 
 import type {
+  DecorationElement,
   DropZone,
   FreePhotoElement,
   LayoutNode,
@@ -11,6 +12,7 @@ import type {
   ProjectConfig,
   Rect,
   ScoreBreakdown,
+  ShapeElement,
   SolvedLeafRect,
   SolveResult,
   SplitAxis,
@@ -602,7 +604,13 @@ export function getSpreadContentBoxes(
 export function resolveVariantElements(
   config: Pick<ProjectConfig, 'trimWidthMm' | 'trimHeightMm' | 'bleedMm' | 'defaultGapMm'>,
   variant: SpreadVariant
-): { photos: FreePhotoElement[]; texts: TextElement[]; boxes: { full?: Rect; left?: Rect; right?: Rect } } {
+): {
+  photos: FreePhotoElement[];
+  texts: TextElement[];
+  shapes: ShapeElement[];
+  decorations: DecorationElement[];
+  boxes: { full?: Rect; left?: Rect; right?: Rect };
+} {
   const photos: FreePhotoElement[] = [];
   const gap = variant.gapMm ?? config.defaultGapMm ?? 4;
   const boxes = getSpreadContentBoxes(config, variant);
@@ -642,7 +650,9 @@ export function resolveVariantElements(
   }
 
   const texts = variant.elements.filter((e): e is TextElement => e.kind === 'text');
-  return { photos, texts, boxes };
+  const shapes = variant.elements.filter((e): e is ShapeElement => e.kind === 'shape');
+  const decorations = variant.elements.filter((e): e is DecorationElement => e.kind === 'decoration');
+  return { photos, texts, shapes, decorations, boxes };
 }
 
 export function allocateChapterSpreads(
