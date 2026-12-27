@@ -28,6 +28,7 @@ export interface RegistryEntry {
   folderPath: string;
   name: string;
   updatedAt: string;
+  isDemo?: boolean;
 }
 
 const SCHEMA_SQL = `

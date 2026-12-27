@@ -6,8 +6,8 @@ import type { ProjectStatus, Unit } from '../../shared/types';
 export function TopBar() {
   const {
     theme, toggleTheme, view, setView, project, closeProject, setModal,
-    importPhotos, undo, redo, undoStack, redoStack, setPreviewOpen, createDemoProject, mutate,
-    setShortcutHelpOpen,
+    importPhotos, undo, redo, undoStack, redoStack, setPreviewOpen, mutate,
+    setShortcutHelpOpen, setDemoModalMode,
   } = useAlbumStore();
 
   const btnBase = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
@@ -29,8 +29,8 @@ export function TopBar() {
           <button onClick={() => setModal({ kind: 'about' })} className={`${btnBase} hover:bg-hover text-muted`} title="About PixThari">
             <Info size={14} /> About
           </button>
-          <button onClick={createDemoProject} className={`${btnBase} bg-elevated border border-line hover:bg-hover`}>
-            <Sparkles size={13} /> Demo Wedding
+          <button onClick={() => setDemoModalMode('create')} className={`${btnBase} bg-elevated border border-line hover:bg-hover`}>
+            <Sparkles size={13} /> Try Demo
           </button>
           <button onClick={() => setModal({ kind: 'newProject' })} className={`${btnBase} bg-accent text-neutral-950 font-semibold hover:bg-amber-400`}>
             <Plus size={13} /> New Project
@@ -86,6 +86,9 @@ export function TopBar() {
       <div className="flex items-center gap-1.5">
         <button onClick={importPhotos} className={`${btnBase} bg-elevated border border-line hover:bg-hover`}>
           <Plus size={13} /> Import
+        </button>
+        <button onClick={() => setDemoModalMode('import')} className={`${btnBase} bg-elevated border border-line hover:border-amber-500/50 text-amber-300`} title="Import Sample Photos">
+          <Sparkles size={13} /> Samples
         </button>
         <button onClick={() => setModal({ kind: 'autoGen' })} className={`${btnBase} bg-indigo text-white hover:bg-indigo-500`}>
           <Sparkles size={13} /> Auto-Generate

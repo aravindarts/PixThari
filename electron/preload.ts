@@ -17,6 +17,7 @@ import type {
   SpreadElement,
   SpreadRecord,
 } from '../src/shared/types';
+import type { DemoCollectionStatus, DemoManifest, DemoMode, DemoProgressEvent } from '../src/shared/demoTypes';
 
 export interface AlbumApi {
   listProjects: () => Promise<ProjectSummary[]>;
@@ -72,6 +73,14 @@ export interface AlbumApi {
   saveProofComment: (projectId: string, comment: ProofCommentRecord) => Promise<ProofCommentRecord[]>;
   deleteProofComment: (projectId: string, commentId: string) => Promise<ProofCommentRecord[]>;
   exportPortableProject: (projectId: string) => Promise<string | null>;
+  getDemoManifest: () => Promise<{ manifest: DemoManifest; statuses: DemoCollectionStatus[] }>;
+  startDemo: (input: { collectionId: string; mode: DemoMode }) => Promise<{ state: ProjectState; skipped: number }>;
+  importDemoIntoProject: (input: { projectId: string; collectionId: string }) => Promise<{ added: PhotoRecord[]; skipped: number }>;
+  cancelDemoDownload: () => Promise<void>;
+  clearDemoCache: () => Promise<{ freedBytes: number; statuses: DemoCollectionStatus[] }>;
+  resetDemoProjects: () => Promise<{ removed: number }>;
+  saveDemoAsPersonal: (projectId: string) => Promise<ProjectSummary | null>;
+  onDemoProgress: (cb: (ev: DemoProgressEvent) => void) => () => void;
   onMenuUndo: (cb: () => void) => () => void;
   onMenuRedo: (cb: () => void) => () => void;
   openPath: (targetPath: string) => Promise<void>;
@@ -122,6 +131,18 @@ const api: AlbumApi = {
   saveProofComment: (id, c) => ipcRenderer.invoke('proofing:saveComment', id, c),
   deleteProofComment: (id, cid) => ipcRenderer.invoke('proofing:deleteComment', id, cid),
   exportPortableProject: (id) => ipcRenderer.invoke('project:exportPortable', id),
+  getDemoManifest: () => ipcRenderer.invoke('demo:getManifest'),
+  startDemo: (input) => ipcRenderer.invoke('demo:start', input),
+  importDemoIntoProject: (input) => ipcRenderer.invoke('demo:importIntoProject', input),
+  cancelDemoDownload: () => ipcRenderer.invoke('demo:cancel'),
+  clearDemoCache: () => ipcRenderer.invoke('demo:clearCache'),
+  resetDemoProjects: () => ipcRenderer.invoke('demo:reset'),
+  saveDemoAsPersonal: (id) => ipcRenderer.invoke('project:saveDemoAsPersonal', id),
+  onDemoProgress: (cb) => {
+    const handler = (_: unknown, ev: DemoProgressEvent) => cb(ev);
+    ipcRenderer.on('demo:progress', handler);
+    return () => ipcRenderer.removeListener('demo:progress', handler);
+  },
   onMenuUndo: (cb) => {
     const handler = () => cb();
     ipcRenderer.on('menu:undo', handler);

@@ -20,7 +20,7 @@ function suggestChapters(photos: PhotoRecord[], gapMinutes = 35) {
 }
 
 export function SelectionView() {
-  const { project, importPhotos, updatePhoto, scanDuplicates, applySuggestedChapters, setModal } = useAlbumStore();
+  const { project, importPhotos, setDemoModalMode, updatePhoto, scanDuplicates, applySuggestedChapters, setModal } = useAlbumStore();
   const [mode, setMode] = useState<'swipe' | 'grid'>('swipe');
   const [filter, setFilter] = useState<'all' | 'unreviewed' | 'favorite' | 'keep' | 'reject' | 'blurry' | 'duplicates'>('all');
   const [sortKey, setSortKey] = useState<'capturedAt' | 'mtimeMs' | 'rating' | 'filename' | 'blurScore' | 'aspectRatio'>('capturedAt');
@@ -136,6 +136,9 @@ export function SelectionView() {
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-elevated border border-line hover:bg-hover text-xs cursor-pointer"
           >
             <Sparkles size={13} /> Suggest Chapters
+          </button>
+          <button onClick={() => setDemoModalMode('import')} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-elevated border border-amber-500/40 text-amber-300 hover:bg-hover text-xs cursor-pointer">
+            <Sparkles size={13} /> Import Sample Photos
           </button>
           <button onClick={importPhotos} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-elevated border border-line hover:bg-hover text-xs cursor-pointer">
             <Plus size={13} /> Import

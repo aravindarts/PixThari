@@ -114,6 +114,7 @@ export interface ProjectSummary {
   coverThumbUrl: string | null;
   hoursSavedSeconds: number;
   updatedAt: string;
+  isDemo?: boolean;
 }
 
 export interface PhotoRecord {

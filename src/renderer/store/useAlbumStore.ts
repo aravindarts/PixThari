@@ -88,6 +88,7 @@ interface AlbumStoreState {
   pageViewMode: 'spread' | 'left' | 'right';
   canvasZoom: number;
   shortcutHelpOpen: boolean;
+  demoModalMode: null | 'create' | 'import';
   psdReport: PsdImportReport | null;
   copiedStyle: SavedStylePayload | null;
   saveStatus: 'saved' | 'saving';
@@ -119,7 +120,11 @@ interface AlbumStoreState {
   setPageViewMode: (mode: 'spread' | 'left' | 'right') => void;
   setCanvasZoom: (zoom: number) => void;
   setShortcutHelpOpen: (open: boolean) => void;
+  setDemoModalMode: (mode: null | 'create' | 'import') => void;
   setPsdReport: (r: PsdImportReport | null) => void;
+  openDemoState: (state: ProjectState) => void;
+  mergeImportedPhotos: (photos: PhotoRecord[]) => void;
+  saveDemoAsPersonal: (projectId: string) => Promise<void>;
   setModal: (m: ModalState) => void;
   setWorkspaceOpen: (open: boolean) => void;
   setPreviewOpen: (open: boolean) => void;
@@ -343,6 +348,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   pageViewMode: 'spread',
   canvasZoom: 1,
   shortcutHelpOpen: false,
+  demoModalMode: null,
   psdReport: null,
   copiedStyle: null,
   saveStatus: 'saved',
@@ -391,7 +397,33 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   setPageViewMode: (pageViewMode) => set({ pageViewMode }),
   setCanvasZoom: (zoom) => set({ canvasZoom: clamp(zoom, 0.35, 3.0) }),
   setShortcutHelpOpen: (shortcutHelpOpen) => set({ shortcutHelpOpen }),
+  setDemoModalMode: (demoModalMode) => set({ demoModalMode }),
   setPsdReport: (psdReport) => set({ psdReport }),
+  openDemoState: (state) => {
+    set({
+      project: state,
+      activeSpreadId: state.spreads[0]?.id ?? null,
+      view: state.spreads.length > 1 ? 'editor' : 'editor',
+      leftTab: 'photos',
+      selectedElId: null,
+      selectedPhotoId: null,
+      undoStack: [],
+      redoStack: [],
+    });
+  },
+  mergeImportedPhotos: (added) => {
+    if (!added.length) return;
+    set((s) => ({
+      project: s.project ? { ...s.project, photos: [...s.project.photos, ...added] } : null,
+    }));
+  },
+  saveDemoAsPersonal: async (projectId) => {
+    const res = await window.albumApi.saveDemoAsPersonal(projectId);
+    if (res) {
+      await get().loadProjects();
+      get().toast(`Saved "${res.name}" as a personal album`, 'ok');
+    }
+  },
   setModal: (modal) => set({ modal }),
   setWorkspaceOpen: (workspaceOpen) => set({ workspaceOpen }),
   setPreviewOpen: (previewOpen) => set({ previewOpen }),

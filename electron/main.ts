@@ -22,6 +22,15 @@ import { convertBufferFormat, detectDuplicateGroups, ingestImageFile, renderSpre
 import { buildPrintPdf } from './pdfExport';
 import { importPsdAsSpreadElements } from './psdImport';
 import { buildOfflineProofingBundle } from './proofingExport';
+import {
+  cancelActiveDemoDownload,
+  clearDemoCache,
+  downloadDemoCollection,
+  getCollectionById,
+  getDemoCollectionStatuses,
+  getDemoManifest,
+} from './demoService';
+import { buildReadyMadeDemoSpreads } from '../src/shared/demoSpreadBuilder';
 import { CHAPTER_COLORS, SPREAD_PRESETS, makeId, mmToPx, parseSpreadRange } from '../src/shared/units';
 import { getPlacedPhotoIds, resolveVariantElements } from '../src/shared/layoutEngine';
 import { parseCustomPresetsJson } from '../src/shared/layoutPresets';
@@ -48,6 +57,18 @@ let exportCancelRequested = false;
 
 function projectsRoot(): string {
   const dir = path.join(app.getPath('documents'), 'PixThari Projects');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function demoProjectsRoot(): string {
+  const dir = path.join(app.getPath('documents'), 'PixThari Demo Projects');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function demoCacheRoot(): string {
+  const dir = path.join(app.getPath('userData'), 'demo-cache');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -107,6 +128,7 @@ function summarize(entry: RegistryEntry): ProjectSummary | null {
       coverThumbUrl: null,
       hoursSavedSeconds: mf.hoursSavedSeconds || 0,
       updatedAt: mf.updatedAt || entry.updatedAt,
+      isDemo: Boolean(entry.isDemo),
     };
   } catch {
     return null;
@@ -935,6 +957,277 @@ function registerIpc(): void {
     const out = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     fs.writeFileSync(res.filePath, out);
     return res.filePath;
+  });
+
+  // ─── Demo Asset Collections & Sample Photo Import ─────────────────────────
+  ipcMain.handle('demo:getManifest', () => ({
+    manifest: getDemoManifest(),
+    statuses: getDemoCollectionStatuses(demoCacheRoot()),
+  }));
+
+  ipcMain.handle('demo:cancel', () => {
+    cancelActiveDemoDownload();
+  });
+
+  ipcMain.handle('demo:clearCache', () => {
+    const res = clearDemoCache(demoCacheRoot());
+    return { ...res, statuses: getDemoCollectionStatuses(demoCacheRoot()) };
+  });
+
+  ipcMain.handle('demo:reset', () => {
+    const reg = readRegistry();
+    const demoEntries = reg.filter((e) => e.isDemo);
+    for (const entry of demoEntries) {
+      const db = openDbs.get(entry.id);
+      if (db) {
+        db.close();
+        openDbs.delete(entry.id);
+      }
+      if (fs.existsSync(entry.folderPath)) {
+        try {
+          fs.rmSync(entry.folderPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+        } catch {
+          // Ignore transient lock
+        }
+      }
+    }
+    writeRegistry(reg.filter((e) => !e.isDemo));
+    return { removed: demoEntries.length };
+  });
+
+  ipcMain.handle('demo:start', async (_e, rawInput) => {
+    const input = z
+      .object({
+        collectionId: z.string().min(1),
+        mode: z.enum(['explore', 'ready_made']),
+      })
+      .parse(rawInput);
+
+    const col = getCollectionById(input.collectionId);
+    if (!col) throw new Error(`Unknown demo collection: ${input.collectionId}`);
+
+    const dl = await downloadDemoCollection(input.collectionId, demoCacheRoot(), (ev) => {
+      mainWindow?.webContents.send('demo:progress', ev);
+    });
+
+    const preset = SPREAD_PRESETS[0]; // 12 × 36 panoramic flush-mount
+    const id = makeId('proj');
+    const safeName = `Demo_${col.id}_${id.slice(-5)}`;
+    const folderPath = path.join(demoProjectsRoot(), `${safeName}.albumproj`);
+    const db = new ProjectDatabase(folderPath, id);
+    openDbs.set(id, db);
+
+    const cfg: ProjectConfig = {
+      name: `${col.name} (Demo)`,
+      status: input.mode === 'ready_made' ? 'editing' : 'selecting',
+      unit: preset.unit,
+      presetName: preset.name,
+      trimWidthMm: preset.trimWidthMm,
+      trimHeightMm: preset.trimHeightMm,
+      bleedMm: preset.bleedMm,
+      gutterWidthMm: preset.gutterWidthMm,
+      safeMarginMm: preset.safeMarginMm,
+      defaultDpi: 300,
+      defaultColorIcc: 'srgb',
+      defaultStyleMode: 'fit',
+      defaultMarginMm: preset.defaultMarginMm,
+      defaultGapMm: preset.defaultGapMm,
+      defaultBgHex: '#FAF8F5',
+      coverPhotoId: null,
+      targetSpreads: input.mode === 'ready_made' ? 9 : 10,
+      maxPhotosSpread: 5,
+      hoursSavedSeconds: 0,
+    };
+    db.initConfig(cfg);
+
+    const chapterNames = ['Highlights', 'Moments', 'Portraits', 'Finale'];
+    const chapters = chapterNames.map((name, i) => ({
+      id: makeId('ch'),
+      name,
+      colorHex: CHAPTER_COLORS[i],
+      sortOrder: i,
+      targetSpreads: null,
+      isLocked: false,
+    }));
+    db.saveMutableState(cfg, chapters, []);
+
+    const ingestedPhotos = [];
+    for (let i = 0; i < dl.files.length; i++) {
+      const { path: fp, asset } = dl.files[i];
+      mainWindow?.webContents.send('demo:progress', {
+        collectionId: col.id,
+        phase: 'importing',
+        current: i + 1,
+        total: dl.files.length,
+        bytesDownloaded: 0,
+        totalBytes: 0,
+        speedBps: 0,
+        message: `Generating thumbnails ${i + 1} / ${dl.files.length}: ${asset.title}`,
+      });
+      try {
+        const photoId = makeId('ph');
+        const ing = await ingestImageFile(fp, path.join(folderPath, 'cache'), photoId);
+        const rec = {
+          id: photoId,
+          originalPath: fp,
+          filename: asset.filename,
+          fileSize: ing.fileSize,
+          mtimeMs: ing.mtimeMs,
+          contentHash: ing.contentHash,
+          perceptualHash: ing.perceptualHash,
+          widthPx: ing.widthPx,
+          heightPx: ing.heightPx,
+          aspectRatio: ing.aspectRatio,
+          capturedAt: new Date(Date.now() - (dl.files.length - i) * 60000).toISOString(),
+          cameraModel: `${asset.photographer} · ${asset.license}`,
+          blurScore: ing.blurScore,
+          status: (i % 3 === 0 ? 'favorite' : 'keep') as 'favorite' | 'keep',
+          rating: i % 3 === 0 ? 5 : 4,
+          colorLabel: i % 3 === 0 ? 'amber' : null,
+          isFlagged: i % 3 === 0,
+          selectionRound: 1,
+          chapterId: chapters[Math.min(chapters.length - 1, Math.floor((i / dl.files.length) * chapters.length))].id,
+          isMissing: false,
+          duplicateGroup: null,
+          importedAt: new Date().toISOString(),
+        };
+        db.insertPhoto(rec);
+        ingestedPhotos.push({ ...rec, thumbUrl: db.mediaUrl('thumbs', photoId), previewUrl: db.mediaUrl('previews', photoId) });
+      } catch (err) {
+        console.warn('Demo ingest skipped:', fp, err);
+      }
+    }
+
+    mainWindow?.webContents.send('demo:progress', {
+      collectionId: col.id,
+      phase: 'building',
+      current: dl.files.length,
+      total: dl.files.length,
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      speedBps: 0,
+      message: input.mode === 'ready_made' ? 'Designing 9 showcase spreads…' : 'Preparing blank editor workspace…',
+    });
+
+    const spreads =
+      input.mode === 'ready_made'
+        ? buildReadyMadeDemoSpreads(col.name, cfg, ingestedPhotos, chapters.map((c) => c.id))
+        : [createEmptySpread(cfg, chapters[0].id)];
+
+    if (ingestedPhotos[0]) cfg.coverPhotoId = ingestedPhotos[0].id;
+    db.saveMutableState(cfg, chapters, spreads);
+
+    const reg = readRegistry();
+    reg.unshift({ id, folderPath, name: cfg.name, updatedAt: new Date().toISOString(), isDemo: true });
+    writeRegistry(reg);
+
+    mainWindow?.webContents.send('demo:progress', {
+      collectionId: col.id,
+      phase: 'done',
+      current: dl.files.length,
+      total: dl.files.length,
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      speedBps: 0,
+      message: `Ready! Opened ${col.name}`,
+    });
+    return { state: db.getFullState(), skipped: dl.skipped };
+  });
+
+  ipcMain.handle('demo:importIntoProject', async (_e, rawInput) => {
+    const input = z.object({ projectId: z.string(), collectionId: z.string() }).parse(rawInput);
+    const col = getCollectionById(input.collectionId);
+    if (!col) throw new Error(`Unknown demo collection: ${input.collectionId}`);
+    const db = getDb(input.projectId);
+    const st = db.getFullState();
+    const defaultChapterId = st.chapters[0]?.id ?? null;
+
+    const dl = await downloadDemoCollection(input.collectionId, demoCacheRoot(), (ev) => {
+      mainWindow?.webContents.send('demo:progress', ev);
+    });
+
+    const added = [];
+    let skipped = dl.skipped;
+    for (let i = 0; i < dl.files.length; i++) {
+      const { path: fp, asset } = dl.files[i];
+      mainWindow?.webContents.send('demo:progress', {
+        collectionId: col.id,
+        phase: 'importing',
+        current: i + 1,
+        total: dl.files.length,
+        bytesDownloaded: 0,
+        totalBytes: 0,
+        speedBps: 0,
+        message: `Importing ${i + 1} / ${dl.files.length} into "${st.config.name}"…`,
+      });
+      try {
+        const photoId = makeId('ph');
+        const ing = await ingestImageFile(fp, path.join(db.folderPath, 'cache'), photoId);
+        const rec = {
+          id: photoId,
+          originalPath: fp,
+          filename: asset.filename,
+          fileSize: ing.fileSize,
+          mtimeMs: ing.mtimeMs,
+          contentHash: ing.contentHash,
+          perceptualHash: ing.perceptualHash,
+          widthPx: ing.widthPx,
+          heightPx: ing.heightPx,
+          aspectRatio: ing.aspectRatio,
+          capturedAt: new Date(Date.now() - (dl.files.length - i) * 60000).toISOString(),
+          cameraModel: `${asset.photographer} · ${asset.license}`,
+          blurScore: ing.blurScore,
+          status: 'unreviewed' as const,
+          rating: 0,
+          colorLabel: null,
+          isFlagged: false,
+          selectionRound: 1,
+          chapterId: defaultChapterId,
+          isMissing: false,
+          duplicateGroup: null,
+          importedAt: new Date().toISOString(),
+        };
+        db.insertPhoto(rec);
+        added.push({ ...rec, thumbUrl: db.mediaUrl('thumbs', photoId), previewUrl: db.mediaUrl('previews', photoId) });
+      } catch {
+        skipped += 1;
+      }
+    }
+    db.writeManifest();
+    mainWindow?.webContents.send('demo:progress', {
+      collectionId: col.id,
+      phase: 'done',
+      current: dl.files.length,
+      total: dl.files.length,
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      speedBps: 0,
+      message: `Imported ${added.length} sample photo(s)`,
+    });
+    return { added, skipped };
+  });
+
+  ipcMain.handle('project:saveDemoAsPersonal', (_e, projectId: string) => {
+    const reg = readRegistry();
+    const srcEntry = reg.find((e) => e.id === projectId);
+    if (!srcEntry) throw new Error('Project not found');
+    const srcDb = getDb(projectId);
+    srcDb.writeManifest();
+    const newId = makeId('proj');
+    const cleanTitle = srcEntry.name.replace(/\s*\(Demo\)$/i, '').trim() || 'My Album';
+    const destFolder = path.join(projectsRoot(), `${cleanTitle.replace(/[^a-z0-9_-]+/gi, '_').slice(0, 40)}_${newId.slice(-5)}.albumproj`);
+    fs.cpSync(srcEntry.folderPath, destFolder, { recursive: true });
+    const destDb = new ProjectDatabase(destFolder, newId);
+    const cfg = destDb.getConfig();
+    cfg.name = cleanTitle;
+    const st = destDb.getFullState();
+    destDb.saveMutableState(cfg, st.chapters, st.spreads);
+    destDb.db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('project_id', ?)`).run(newId);
+    destDb.writeManifest();
+    openDbs.set(newId, destDb);
+    reg.unshift({ id: newId, folderPath: destFolder, name: cleanTitle, updatedAt: new Date().toISOString(), isDemo: false });
+    writeRegistry(reg);
+    return summarize(reg[0]);
   });
 
   ipcMain.handle('system:openPath', async (_e, targetPath: string) => {
