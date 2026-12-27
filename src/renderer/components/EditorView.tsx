@@ -1,13 +1,36 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link2, Lock, Maximize2, Pipette, Plus, Shuffle, Trash2, Type, Unlink2, Unlock } from 'lucide-react';
+import {
+  Copy,
+  FileImage,
+  FlipHorizontal2,
+  FlipVertical2,
+  Grid,
+  Link2,
+  Lock,
+  Magnet,
+  Maximize2,
+  Pipette,
+  Plus,
+  Search,
+  Shuffle,
+  Trash2,
+  Type,
+  Unlink2,
+  Unlock,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { getActiveSpread, getActiveVariant, useAlbumStore } from '../store/useAlbumStore';
 import { computePhotoEffectiveDpi, getPlacedPhotoIds, resolveVariantElements } from '../../shared/layoutEngine';
 import { BG_SWATCHES, TEXT_PRESETS, formatLength, mmToUnit, unitToMm } from '../../shared/units';
 import { computePresetFramesMm, getPresetById } from '../../shared/layoutPresets';
 import { getSpreadContentBoxes } from '../../shared/layoutEngine';
+import { BLEND_MODE_OPTIONS, DEFAULT_ADJUSTMENTS, DEFAULT_SHADOW, MASK_OPTIONS, PHOTO_EFFECT_PRESETS, mergeAdjustments } from '../../shared/photoEffects';
 import { SpreadCanvas } from './SpreadCanvas';
 import { LayoutPresetsDropdown } from './LayoutPresetsDropdown';
-import type { FreePhotoElement, TextElement } from '../../shared/types';
+import { CreativeToolbar, type CreativeTab } from './CreativeToolbar';
+import { LayersPanel } from './LayersPanel';
+import type { BlendMode, DecorationElement, FitMode, FreePhotoElement, MaskShape, PhotoAdjustments, PhotoEffectKind, ShapeElement, TextElement } from '../../shared/types';
 
 function useBoxSize(ref: React.RefObject<HTMLDivElement | null>) {
   const [size, setSize] = useState({ w: 600, h: 400 });
@@ -28,31 +51,49 @@ export function EditorView() {
   const {
     project, leftTab, setLeftTab, rightTab, setRightTab, poolFilter, setPoolFilter,
     activeChapterFilter, setActiveChapterFilter, selectedElId, selectedPhotoId, selectElement,
-    showBleed, showSafe, showGutter, toggleGuide, setWorkspaceOpen, shuffleActiveSpread,
+    showBleed, showSafe, showGutter, showGrid, snapEnabled, setSnapEnabled, pageViewMode, setPageViewMode,
+    canvasZoom, setCanvasZoom, copiedStyle,
+    toggleGuide, setWorkspaceOpen, shuffleActiveSpread,
     toggleEditorMode, applyGlobalSheetSplit, addPhotoToActiveSpread,
     swapOrReorderActiveSpread, swapFramePhotos, clearOrRemoveSelectedElement, reflowActivePresetMarginsOrGap,
     addTextBox, addSpread, setModal,
     selectOrCreateVariant, toggleSpreadLock, setSheetSplit, createSnapshot, restoreSpreadFromSnapshot, mutate,
+    reorderSpreads, duplicateSpread, applyBackground, applyMaskToScope, applyEffectToScope,
+    addShapeElement, addDecorationElement, importCustomDecoration, duplicateElement,
+    toggleElementVisible, toggleElementLock, renameElement, moveLayerZ,
+    copyPhotoStyle, pastePhotoStyle, saveCurrentStyle, applySavedStyle, resetSelectedPhotoStyle,
+    checkMissingPhotos, relinkMissingFolder, importPsdToSpread,
   } = store;
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const stageSize = useBoxSize(stageRef);
   const [snapName, setSnapName] = useState('');
+  const [photoSearch, setPhotoSearch] = useState('');
+  const [photoGridCols, setPhotoGridCols] = useState<2 | 3>(2);
+  const [photoQuickFilter, setPhotoQuickFilter] = useState<'none' | 'fav' | 'dup'>('none');
+  const [creativeTab, setCreativeTab] = useState<CreativeTab | null>(null);
+  const [dragSpreadIdx, setDragSpreadIdx] = useState<number | null>(null);
 
   if (!project) return null;
   const spread = getActiveSpread(store);
   const variant = getActiveVariant(spread);
   const unit = project.config.unit;
 
-  const usedIds = new Set<string>();
+  const usageCounts = new Map<string, number>();
   for (const sp of project.spreads) {
     const vv = getActiveVariant(sp);
-    if (vv) for (const id of getPlacedPhotoIds(vv)) usedIds.add(id);
+    if (vv) for (const id of getPlacedPhotoIds(vv)) usageCounts.set(id, (usageCounts.get(id) || 0) + 1);
   }
+  const usedIds = new Set<string>(usageCounts.keys());
   const unusedCount = project.photos.filter((p) => !usedIds.has(p.id) && p.status !== 'reject').length;
+  const missingCount = project.photos.filter((p) => p.isMissing).length;
 
-  const resolved = spread && variant ? resolveVariantElements(project.config, variant) : { photos: [], texts: [] };
+  const resolved = spread && variant
+    ? resolveVariantElements(project.config, variant)
+    : { photos: [], texts: [], shapes: [], decorations: [] };
   const selText = resolved.texts.find((t) => t.id === selectedElId);
+  const selShape = resolved.shapes.find((s) => s.id === selectedElId);
+  const selDeco = resolved.decorations.find((d) => d.id === selectedElId);
   const selPhotoEl = resolved.photos.find((p) => p.id === selectedElId || (selectedPhotoId && p.photoId === selectedPhotoId));
   const selPhoto = selPhotoEl?.photoId ? project.photos.find((p) => p.id === selPhotoEl.photoId) : null;
   const activePreset = variant?.activePresetId ? getPresetById(variant.activePresetId) : null;
@@ -63,14 +104,26 @@ export function EditorView() {
     (el) => el.x < halfW + gHalf && el.x + el.w > halfW - gHalf
   ).length;
 
-  const updateElement = (elId: string, patch: Partial<FreePhotoElement> & Partial<TextElement>, coalesceKey?: string) => {
+  const updateElement = (
+    elId: string,
+    patch: Partial<FreePhotoElement> & Partial<TextElement> & Partial<ShapeElement> & Partial<DecorationElement>,
+    coalesceKey?: string
+  ) => {
     if (!spread) return;
     mutate(
       'Edit Element',
       (draft) => {
         const sp = draft.spreads.find((s) => s.id === spread.id);
         const vv = sp ? getActiveVariant(sp) : null;
-        const el = vv?.elements.find((e) => e.id === elId);
+        if (!vv) return;
+        let el = vv.elements.find((e) => e.id === elId);
+        // Auto-promote to free mode if editing reactive photo-only creative props
+        if (!el && vv.editorMode === 'reactive' && selPhotoEl && selPhotoEl.id === elId) {
+          const res = resolveVariantElements(draft.config, vv);
+          vv.editorMode = 'free';
+          vv.elements = [...res.photos, ...res.texts, ...res.shapes, ...res.decorations];
+          el = vv.elements.find((e) => e.id === elId);
+        }
         if (el) Object.assign(el, patch);
       },
       coalesceKey
@@ -138,18 +191,47 @@ export function EditorView() {
               const filteredCh = activeChapterFilter
                 ? project.chapters.find((c) => c.id === activeChapterFilter)
                 : null;
+              const q = photoSearch.trim().toLowerCase();
               const trayPhotos = project.photos
                 .filter((p) => p.status !== 'reject')
                 .filter((p) => !activeChapterFilter || p.chapterId === activeChapterFilter)
+                .filter((p) => !q || p.filename.toLowerCase().includes(q))
+                .filter((p) => (photoQuickFilter === 'fav' ? p.status === 'favorite' : photoQuickFilter === 'dup' ? Boolean(p.duplicateGroup) : true))
                 .filter((p) => (poolFilter === 'unused' ? !usedIds.has(p.id) : poolFilter === 'used' ? usedIds.has(p.id) : true));
               return (
                 <>
+                  <div className="relative">
+                    <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-muted" />
+                    <input
+                      value={photoSearch}
+                      onChange={(e) => setPhotoSearch(e.target.value)}
+                      placeholder="Search photos…"
+                      className="w-full bg-app border border-line rounded pl-7 pr-2 py-1 text-[11px] outline-none focus:border-accent"
+                    />
+                  </div>
                   <div className="flex bg-app border border-line rounded p-0.5 text-[11px]">
                     {(['unused', 'used', 'all'] as const).map((f) => (
                       <button key={f} onClick={() => setPoolFilter(f)} className={`flex-1 py-1 rounded capitalize cursor-pointer ${poolFilter === f ? 'bg-elevated text-accent font-medium' : 'text-muted'}`}>
                         {f === 'unused' ? `Unused (${unusedCount})` : f}
                       </button>
                     ))}
+                  </div>
+                  <div className="flex items-center justify-between gap-1 text-[10px]">
+                    <div className="flex items-center gap-1">
+                      <button onClick={() => setPhotoQuickFilter(photoQuickFilter === 'fav' ? 'none' : 'fav')} className={`px-1.5 py-0.5 rounded border cursor-pointer ${photoQuickFilter === 'fav' ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-line text-muted'}`}>★ Fav</button>
+                      <button onClick={() => setPhotoQuickFilter(photoQuickFilter === 'dup' ? 'none' : 'dup')} className={`px-1.5 py-0.5 rounded border cursor-pointer ${photoQuickFilter === 'dup' ? 'border-red-500/60 bg-red-500/15 text-red-300' : 'border-line text-muted'}`}>Dups</button>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button onClick={() => setPhotoGridCols(photoGridCols === 2 ? 3 : 2)} className="px-1.5 py-0.5 rounded border border-line text-muted hover:text-fg cursor-pointer" title="Toggle thumbnail density">
+                        {photoGridCols === 2 ? 'Lg' : 'Sm'}
+                      </button>
+                      <button onClick={checkMissingPhotos} className={`px-1.5 py-0.5 rounded border cursor-pointer ${missingCount > 0 ? 'border-red-500/60 text-red-300' : 'border-line text-muted hover:text-fg'}`} title="Verify original files on disk">
+                        {missingCount > 0 ? `Missing (${missingCount})` : 'Check'}
+                      </button>
+                      {missingCount > 0 && (
+                        <button onClick={relinkMissingFolder} className="px-1.5 py-0.5 rounded border border-amber-500/60 text-amber-300 cursor-pointer">Relink</button>
+                      )}
+                    </div>
                   </div>
                   {filteredCh && (
                     <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-amber-500/12 border border-amber-500/35 text-[11px]">
@@ -178,21 +260,26 @@ export function EditorView() {
                       )}
                     </div>
                   ) : (
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {trayPhotos.map((p) => (
-                        <div
-                          key={p.id}
-                          draggable
-                          onDragStart={(e) => e.dataTransfer.setData('text/album-photo-id', p.id)}
-                          onClick={() => addPhotoToActiveSpread(p)}
-                          title={`${p.filename} — click or drag onto any frame`}
-                          className={`relative aspect-[4/3] rounded overflow-hidden border border-line bg-canvas cursor-grab hover:border-accent ${usedIds.has(p.id) ? 'opacity-50' : ''}`}
-                        >
-                          <img src={p.thumbUrl} alt={p.filename} className="w-full h-full object-cover" loading="lazy" />
-                          {p.status === 'favorite' && <span className="absolute top-1 right-1 px-1 rounded bg-accent text-neutral-950 text-[9px] font-bold">★</span>}
-                          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-1 py-0.5 text-[9px] text-white truncate">{p.filename}</div>
-                        </div>
-                      ))}
+                    <div className={`grid gap-1.5 ${photoGridCols === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                      {trayPhotos.map((p) => {
+                        const uses = usageCounts.get(p.id) || 0;
+                        return (
+                          <div
+                            key={p.id}
+                            draggable
+                            onDragStart={(e) => e.dataTransfer.setData('text/album-photo-id', p.id)}
+                            onClick={() => addPhotoToActiveSpread(p)}
+                            title={`${p.filename}${uses > 0 ? ` · used ${uses}×` : ''} — click or drag onto any frame`}
+                            className={`relative aspect-[4/3] rounded overflow-hidden border bg-canvas cursor-grab hover:border-accent ${p.isMissing ? 'border-red-500' : 'border-line'} ${uses > 0 ? 'opacity-65' : ''}`}
+                          >
+                            <img src={p.thumbUrl} alt={p.filename} className="w-full h-full object-cover" loading="lazy" />
+                            {uses > 0 && <span className="absolute top-1 left-1 px-1 rounded bg-black/75 text-emerald-300 text-[9px] font-bold mono">{uses}×</span>}
+                            {p.duplicateGroup && <span className="absolute top-1 left-1 px-1 rounded bg-red-600/90 text-white text-[8px] font-bold" style={uses > 0 ? { left: 26 } : undefined}>DUP</span>}
+                            {p.status === 'favorite' && <span className="absolute top-1 right-1 px-1 rounded bg-accent text-neutral-950 text-[9px] font-bold">★</span>}
+                            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-1 py-0.5 text-[9px] text-white truncate">{p.filename}</div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </>
@@ -231,6 +318,19 @@ export function EditorView() {
                 </div>
               </div>
               <div className="flex items-center gap-1">
+                <div className="flex bg-app border border-line rounded p-0.5 text-[10px]">
+                  {(['spread', 'left', 'right'] as const).map((vm) => (
+                    <button key={vm} onClick={() => setPageViewMode(vm)} className={`px-1.5 py-0.5 rounded cursor-pointer ${pageViewMode === vm ? 'bg-elevated text-accent font-semibold' : 'text-muted'}`}>
+                      {vm === 'spread' ? '1|2' : vm === 'left' ? 'P1' : 'P2'}
+                    </button>
+                  ))}
+                </div>
+                <button onClick={() => setCanvasZoom(canvasZoom - 0.15)} className="p-1 rounded hover:bg-hover text-muted cursor-pointer" title="Zoom out"><ZoomOut size={12} /></button>
+                <button onClick={() => setCanvasZoom(1)} className="px-1 text-[10px] mono text-muted hover:text-fg cursor-pointer" title="Reset canvas zoom">{Math.round(canvasZoom * 100)}%</button>
+                <button onClick={() => setCanvasZoom(canvasZoom + 0.15)} className="p-1 rounded hover:bg-hover text-muted cursor-pointer" title="Zoom in"><ZoomIn size={12} /></button>
+                <button onClick={() => toggleGuide('grid')} className={`p-1 rounded cursor-pointer ${showGrid ? 'text-indigo-300 bg-indigo-500/15' : 'text-muted hover:bg-hover'}`} title="Toggle grid overlay"><Grid size={12} /></button>
+                <button onClick={() => setSnapEnabled(!snapEnabled)} className={`p-1 rounded cursor-pointer ${snapEnabled ? 'text-amber-400 bg-amber-500/12' : 'text-muted hover:bg-hover'}`} title="Toggle smart snap guides"><Magnet size={12} /></button>
+                <button onClick={importPsdToSpread} disabled={spread.isLocked} className="inline-flex items-center gap-1 px-2 py-1 rounded bg-elevated border border-line hover:bg-hover text-[11px] cursor-pointer disabled:opacity-40" title="Import layered Photoshop PSD"><FileImage size={11} /> PSD</button>
                 <button onClick={() => addTextBox('title')} disabled={spread.isLocked} className="inline-flex items-center gap-1 px-2 py-1 rounded bg-elevated border border-line hover:bg-hover text-[11px] cursor-pointer disabled:opacity-40"><Type size={11} /> Text</button>
                 <button onClick={() => toggleSpreadLock(spread.id)} title="Lock / unlock spread (Ctrl+Shift+L)" className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] cursor-pointer ${spread.isLocked ? 'bg-amber-500/15 border-accent text-accent' : 'bg-elevated border-line hover:bg-hover'}`}>
                   {spread.isLocked ? <Lock size={11} /> : <Unlock size={11} />} {spread.isLocked ? 'Locked' : 'Lock'}
@@ -282,10 +382,14 @@ export function EditorView() {
               photos={project.photos}
               width={stageSize.w}
               height={stageSize.h}
+              zoom={canvasZoom}
               interactive
+              pageViewMode={pageViewMode}
               showBleed={showBleed}
               showSafe={showSafe}
               showGutter={showGutter}
+              showGrid={showGrid}
+              snapEnabled={snapEnabled}
               selectedElId={selectedElId}
               selectedPhotoId={selectedPhotoId}
               onSelect={selectElement}
@@ -303,12 +407,30 @@ export function EditorView() {
             {spread?.isLocked && <span className="text-amber-400">LOCKED</span>}
           </div>
         </div>
+
+        {/* Bottom Creative Studio Toolbar */}
+        <CreativeToolbar
+          activeTab={creativeTab}
+          onTabChange={setCreativeTab}
+          onApplyBackground={applyBackground}
+          onApplyMask={applyMaskToScope}
+          onApplyEffect={applyEffectToScope}
+          onAddDecoration={addDecorationElement}
+          onImportDecoration={importCustomDecoration}
+          onAddShape={addShapeElement}
+          onAddText={addTextBox}
+          onApplySavedStyle={applySavedStyle}
+          onCopyStyle={copyPhotoStyle}
+          onPasteStyle={pastePhotoStyle}
+          onSaveStyle={saveCurrentStyle}
+          hasCopiedStyle={Boolean(copiedStyle)}
+        />
       </section>
 
       {/* Right Inspector */}
       <aside className="bg-panel border-l border-line flex flex-col min-h-0">
         <div className="flex border-b border-line shrink-0">
-          {(['style', 'element', 'versions'] as const).map((t) => (
+          {(['style', 'element', 'layers', 'versions'] as const).map((t) => (
             <button key={t} onClick={() => setRightTab(t)} className={`flex-1 py-2.5 text-xs font-medium capitalize border-b-2 cursor-pointer ${rightTab === t ? 'border-accent text-fg' : 'border-transparent text-muted'}`}>
               {t}
             </button>
@@ -828,6 +950,184 @@ export function EditorView() {
                     </button>
                   </div>
                 </div>
+
+                {/* Pro Studio: Fit / Flip / Opacity / Blend / Style Actions */}
+                <div className="bg-elevated border border-line rounded-lg p-2.5 flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase tracking-wider text-dim font-semibold">Fit, Flip &amp; Style</span>
+                    <div className="flex items-center gap-1">
+                      <button onClick={copyPhotoStyle} className="px-1.5 py-0.5 rounded bg-app border border-line hover:border-accent text-[9px] cursor-pointer">Copy</button>
+                      <button onClick={pastePhotoStyle} disabled={!copiedStyle} className="px-1.5 py-0.5 rounded bg-app border border-line hover:border-accent text-[9px] disabled:opacity-40 cursor-pointer">Paste</button>
+                      <button onClick={resetSelectedPhotoStyle} className="px-1.5 py-0.5 rounded bg-app border border-line hover:border-red-400 text-[9px] text-muted hover:text-red-300 cursor-pointer">Reset</button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {(['fill', 'fit', 'stretch'] as FitMode[]).map((fm) => (
+                      <button
+                        key={fm}
+                        onClick={() => updateElement(selPhotoEl.id, { fitMode: fm })}
+                        className={`flex-1 py-1 rounded text-[10px] capitalize border cursor-pointer ${(selPhotoEl.fitMode || 'fill') === fm ? 'bg-amber-500/20 border-amber-500/50 text-amber-300 font-semibold' : 'bg-app border-line text-muted'}`}
+                      >
+                        {fm}
+                      </button>
+                    ))}
+                    <button
+                      onClick={() => updateElement(selPhotoEl.id, { flipX: !selPhotoEl.flipX })}
+                      title="Flip horizontal"
+                      className={`p-1 rounded border cursor-pointer ${selPhotoEl.flipX ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' : 'bg-app border-line text-muted'}`}
+                    >
+                      <FlipHorizontal2 size={12} />
+                    </button>
+                    <button
+                      onClick={() => updateElement(selPhotoEl.id, { flipY: !selPhotoEl.flipY })}
+                      title="Flip vertical"
+                      className={`p-1 rounded border cursor-pointer ${selPhotoEl.flipY ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' : 'bg-app border-line text-muted'}`}
+                    >
+                      <FlipVertical2 size={12} />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-12 text-[10px] text-dim uppercase">Opacity</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round((selPhotoEl.opacity ?? 1) * 100)}
+                      onChange={(e) => updateElement(selPhotoEl.id, { opacity: Number(e.target.value) / 100 }, `op:${selPhotoEl.id}`)}
+                      className="flex-1 accent-amber-500"
+                    />
+                    <span className="w-10 text-right mono text-[10px]">{Math.round((selPhotoEl.opacity ?? 1) * 100)}%</span>
+                  </div>
+                  <label className="flex items-center justify-between gap-2 text-[10px] text-dim uppercase">
+                    <span>Blend</span>
+                    <select
+                      value={selPhotoEl.blendMode || 'normal'}
+                      onChange={(e) => updateElement(selPhotoEl.id, { blendMode: e.target.value as BlendMode })}
+                      className="bg-app border border-line rounded px-2 py-0.5 text-[11px] text-fg normal-case"
+                    >
+                      {BLEND_MODE_OPTIONS.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
+                    </select>
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="text-[10px] text-dim uppercase">Mask
+                      <select
+                        value={selPhotoEl.mask || 'none'}
+                        onChange={(e) => updateElement(selPhotoEl.id, { mask: e.target.value as MaskShape })}
+                        className="mt-0.5 w-full bg-app border border-line rounded px-1.5 py-1 text-[11px] text-fg normal-case"
+                      >
+                        {MASK_OPTIONS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                      </select>
+                    </label>
+                    <label className="text-[10px] text-dim uppercase">Effect
+                      <select
+                        value={selPhotoEl.effect || 'none'}
+                        onChange={(e) => applyEffectToScope(e.target.value as PhotoEffectKind, 'selected')}
+                        className="mt-0.5 w-full bg-app border border-line rounded px-1.5 py-1 text-[11px] text-fg normal-case"
+                      >
+                        {PHOTO_EFFECT_PRESETS.map((fx) => <option key={fx.id} value={fx.id}>{fx.label}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Drop Shadow */}
+                <div className="bg-elevated border border-line rounded-lg p-2.5 flex flex-col gap-1.5">
+                  <label className="flex items-center justify-between text-[10px] uppercase tracking-wider text-dim font-semibold cursor-pointer">
+                    <span>Drop Shadow</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selPhotoEl.shadow?.enabled)}
+                      onChange={(e) =>
+                        updateElement(selPhotoEl.id, {
+                          shadow: { ...(selPhotoEl.shadow || DEFAULT_SHADOW), enabled: e.target.checked },
+                        })
+                      }
+                      className="accent-amber-500"
+                    />
+                  </label>
+                  {selPhotoEl.shadow?.enabled && (
+                    <>
+                      <div className="flex items-center gap-2 text-[10px]">
+                        <span className="w-10 text-dim">Blur</span>
+                        <input
+                          type="range" min={1} max={24} step={0.5}
+                          value={selPhotoEl.shadow.blurMm}
+                          onChange={(e) => updateElement(selPhotoEl.id, { shadow: { ...selPhotoEl.shadow!, blurMm: Number(e.target.value) } }, `shb:${selPhotoEl.id}`)}
+                          className="flex-1 accent-amber-500"
+                        />
+                        <span className="w-9 text-right mono">{selPhotoEl.shadow.blurMm.toFixed(0)}</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[10px]">
+                        <span className="w-10 text-dim">Offset Y</span>
+                        <input
+                          type="range" min={-12} max={16} step={0.5}
+                          value={selPhotoEl.shadow.offsetYMm}
+                          onChange={(e) => updateElement(selPhotoEl.id, { shadow: { ...selPhotoEl.shadow!, offsetYMm: Number(e.target.value) } }, `shy:${selPhotoEl.id}`)}
+                          className="flex-1 accent-amber-500"
+                        />
+                        <span className="w-9 text-right mono">{selPhotoEl.shadow.offsetYMm.toFixed(1)}</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[10px]">
+                        <span className="w-10 text-dim">Alpha</span>
+                        <input
+                          type="range" min={5} max={90}
+                          value={Math.round(selPhotoEl.shadow.opacity * 100)}
+                          onChange={(e) => updateElement(selPhotoEl.id, { shadow: { ...selPhotoEl.shadow!, opacity: Number(e.target.value) / 100 } }, `sho:${selPhotoEl.id}`)}
+                          className="flex-1 accent-amber-500"
+                        />
+                        <span className="w-9 text-right mono">{Math.round(selPhotoEl.shadow.opacity * 100)}%</span>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Non-Destructive Color Adjustments */}
+                <div className="bg-elevated border border-line rounded-lg p-2.5 flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase tracking-wider text-dim font-semibold">Color Adjustments</span>
+                    <button
+                      onClick={() => updateElement(selPhotoEl.id, { adjustments: { ...DEFAULT_ADJUSTMENTS } })}
+                      className="text-[10px] text-amber-400 hover:underline cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                  {(() => {
+                    const adj = mergeAdjustments(selPhotoEl.adjustments);
+                    const sliders: Array<{ key: keyof PhotoAdjustments; label: string; min: number; max: number }> = [
+                      { key: 'exposure', label: 'Exposure', min: -80, max: 80 },
+                      { key: 'brightness', label: 'Bright', min: -80, max: 80 },
+                      { key: 'contrast', label: 'Contrast', min: -80, max: 80 },
+                      { key: 'saturation', label: 'Saturate', min: -100, max: 100 },
+                      { key: 'temperature', label: 'Temp', min: -100, max: 100 },
+                      { key: 'tint', label: 'Tint', min: -100, max: 100 },
+                      { key: 'highlights', label: 'Highlts', min: -100, max: 100 },
+                      { key: 'shadows', label: 'Shadows', min: -100, max: 100 },
+                      { key: 'grayscale', label: 'B & W', min: 0, max: 100 },
+                      { key: 'sepia', label: 'Sepia', min: 0, max: 100 },
+                      { key: 'vignette', label: 'Vignette', min: 0, max: 100 },
+                      { key: 'blur', label: 'Blur', min: 0, max: 16 },
+                      { key: 'sharpen', label: 'Sharpen', min: 0, max: 100 },
+                    ];
+                    return sliders.map((s) => (
+                      <div key={s.key} className="flex items-center gap-1.5 text-[10px]">
+                        <span className="w-12 text-dim truncate">{s.label}</span>
+                        <input
+                          type="range"
+                          min={s.min}
+                          max={s.max}
+                          value={adj[s.key]}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            updateElement(selPhotoEl.id, { adjustments: { ...adj, [s.key]: val } }, `adj:${selPhotoEl.id}:${s.key}`);
+                          }}
+                          className="flex-1 accent-amber-500"
+                        />
+                        <span className="w-8 text-right mono text-muted">{adj[s.key]}</span>
+                      </div>
+                    ));
+                  })()}
+                </div>
               </>
             ) : selPhotoEl && !selPhoto ? (
               <div className="bg-elevated border border-dashed border-accent/60 rounded-lg p-3 flex flex-col gap-2">
@@ -845,11 +1145,76 @@ export function EditorView() {
                   </label>
                 </div>
               </div>
+            ) : selShape ? (
+              <div className="bg-elevated border border-line rounded-lg p-3 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase tracking-wider text-accent font-semibold">Shape ({selShape.shapeType})</span>
+                  <button onClick={clearOrRemoveSelectedElement} className="text-red-400 text-[11px] hover:underline cursor-pointer">Delete</button>
+                </div>
+                <div className="flex items-center gap-2 text-[10px]">
+                  <span className="w-12 text-dim">Opacity</span>
+                  <input type="range" min={0} max={100} value={Math.round((selShape.opacity ?? 1) * 100)} onChange={(e) => updateElement(selShape.id, { opacity: Number(e.target.value) / 100 }, `sop:${selShape.id}`)} className="flex-1 accent-amber-500" />
+                  <span className="w-9 text-right mono">{Math.round((selShape.opacity ?? 1) * 100)}%</span>
+                </div>
+                <div className="flex items-center gap-2 text-[10px]">
+                  <span className="w-12 text-dim">Stroke</span>
+                  <input type="range" min={0} max={12} step={0.5} value={selShape.strokeWidthMm} onChange={(e) => updateElement(selShape.id, { strokeWidthMm: Number(e.target.value) }, `ssw:${selShape.id}`)} className="flex-1 accent-amber-500" />
+                  <span className="w-9 text-right mono">{selShape.strokeWidthMm.toFixed(1)}</span>
+                </div>
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-dim">Fill / Stroke Color</span>
+                  <div className="flex items-center gap-2">
+                    <input type="color" value={selShape.fill.startsWith('#') ? selShape.fill : '#f59e0b'} onChange={(e) => updateElement(selShape.id, { fill: e.target.value })} className="w-6 h-5 cursor-pointer bg-transparent" />
+                    <input type="color" value={selShape.stroke.startsWith('#') ? selShape.stroke : '#c8a054'} onChange={(e) => updateElement(selShape.id, { stroke: e.target.value })} className="w-6 h-5 cursor-pointer bg-transparent" />
+                  </div>
+                </div>
+              </div>
+            ) : selDeco ? (
+              <div className="bg-elevated border border-line rounded-lg p-3 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase tracking-wider text-accent font-semibold">Decoration</span>
+                  <button onClick={clearOrRemoveSelectedElement} className="text-red-400 text-[11px] hover:underline cursor-pointer">Delete</button>
+                </div>
+                <div className="flex items-center gap-2 text-[10px]">
+                  <span className="w-12 text-dim">Opacity</span>
+                  <input type="range" min={0} max={100} value={Math.round((selDeco.opacity ?? 1) * 100)} onChange={(e) => updateElement(selDeco.id, { opacity: Number(e.target.value) / 100 }, `dop:${selDeco.id}`)} className="flex-1 accent-amber-500" />
+                  <span className="w-9 text-right mono">{Math.round((selDeco.opacity ?? 1) * 100)}%</span>
+                </div>
+                {selDeco.svgMarkup && (
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-dim">Ornament Tint</span>
+                    <input type="color" value={selDeco.tint || '#c8a054'} onChange={(e) => updateElement(selDeco.id, { tint: e.target.value })} className="w-7 h-5 cursor-pointer bg-transparent" />
+                  </div>
+                )}
+                <div className="flex items-center gap-1.5">
+                  <button onClick={() => updateElement(selDeco.id, { flipX: !selDeco.flipX })} className="flex-1 py-1 rounded bg-app border border-line text-[10px] cursor-pointer">Flip H</button>
+                  <button onClick={() => updateElement(selDeco.id, { flipY: !selDeco.flipY })} className="flex-1 py-1 rounded bg-app border border-line text-[10px] cursor-pointer">Flip V</button>
+                </div>
+              </div>
             ) : (
               <div className="border border-dashed border-line-strong rounded-lg p-5 text-center text-xs text-muted">
-                Click any photo or text box on the canvas to inspect X / Y / W / H, DPI, borders, and typography.
+                Click any photo, text box, shape, or decoration on the canvas to edit properties, masks, effects &amp; color adjustments.
               </div>
             )
+          )}
+
+          {rightTab === 'layers' && spread && variant && (
+            <LayersPanel
+              config={project.config}
+              variant={variant}
+              photos={project.photos}
+              selectedElId={selectedElId}
+              onSelect={selectElement}
+              onToggleVisible={toggleElementVisible}
+              onToggleLock={toggleElementLock}
+              onDuplicate={duplicateElement}
+              onDelete={(id) => {
+                selectElement(id, null);
+                setTimeout(() => clearOrRemoveSelectedElement(), 0);
+              }}
+              onMoveZ={moveLayerZ}
+              onRename={renameElement}
+            />
           )}
 
           {rightTab === 'versions' && (
@@ -889,9 +1254,26 @@ export function EditorView() {
           return (
             <div
               key={sp.id}
+              draggable
+              onDragStart={() => setDragSpreadIdx(i)}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={() => {
+                if (dragSpreadIdx !== null && dragSpreadIdx !== i) reorderSpreads(dragSpreadIdx, i);
+                setDragSpreadIdx(null);
+              }}
               onClick={() => store.setActiveSpread(sp.id)}
               className={`group relative shrink-0 w-[156px] p-1 rounded-lg border-2 cursor-pointer transition ${sp.id === spread?.id ? 'border-accent bg-amber-500/12' : 'border-transparent hover:bg-elevated'}`}
             >
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  duplicateSpread(sp.id);
+                }}
+                title={`Duplicate Spread #${i + 1}`}
+                className="absolute -top-1.5 right-4 z-10 w-5 h-5 rounded-full bg-elevated border border-line text-fg text-[10px] items-center justify-center shadow hidden group-hover:flex hover:border-accent cursor-pointer"
+              >
+                <Copy size={9} />
+              </button>
               <button
                 onClick={(e) => {
                   e.stopPropagation();

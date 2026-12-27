@@ -1,12 +1,22 @@
 import { create } from 'zustand';
 import type {
+  BackgroundSpec,
+  CustomPresetRecord,
+  DecorationElement,
   DropZone,
   EditorMode,
   FreePhotoElement,
   LayoutPreset,
+  MaskShape,
+  PhotoEffectKind,
   PhotoRecord,
   ProjectState,
   ProjectSummary,
+  PsdImportReport,
+  SavedStylePayload,
+  SavedStyleRecord,
+  ShapeElement,
+  ShapeKind,
   SpreadRecord,
   SpreadVariant,
   StyleMode,
@@ -29,11 +39,13 @@ import {
   swapLeaves,
   treeArchetype,
 } from '../../shared/layoutEngine';
-import { LAYOUT_PRESETS, PRESET_TABS, computePresetFramesMm, getPresetById } from '../../shared/layoutPresets';
+import { LAYOUT_PRESETS, PRESET_TABS, computePresetFramesMm, createPresetFromFrames, getPresetById } from '../../shared/layoutPresets';
+import { DECORATION_ASSETS } from '../../shared/decorations';
+import { PHOTO_EFFECT_PRESETS } from '../../shared/photoEffects';
 
-export type AppView = 'dashboard' | 'selection' | 'editor';
+export type AppView = 'dashboard' | 'selection' | 'editor' | 'overview';
 export type LeftTab = 'chapters' | 'photos';
-export type RightTab = 'style' | 'element' | 'versions';
+export type RightTab = 'style' | 'element' | 'layers' | 'versions';
 export type PoolFilter = 'unused' | 'used' | 'all';
 export type ToastItem = { id: string; message: string; kind: 'info' | 'ok' | 'err' };
 export type ModalState =
@@ -71,6 +83,14 @@ interface AlbumStoreState {
   showSafe: boolean;
   showGutter: boolean;
   showMargins: boolean;
+  showGrid: boolean;
+  snapEnabled: boolean;
+  pageViewMode: 'spread' | 'left' | 'right';
+  canvasZoom: number;
+  shortcutHelpOpen: boolean;
+  psdReport: PsdImportReport | null;
+  copiedStyle: SavedStylePayload | null;
+  saveStatus: 'saved' | 'saving';
   workspaceOpen: boolean;
   previewOpen: boolean;
   presetsOpen: boolean;
@@ -94,7 +114,12 @@ interface AlbumStoreState {
   setActiveChapterFilter: (id: string | null) => void;
   setActiveSpread: (id: string | null) => void;
   selectElement: (elId: string | null, photoId?: string | null) => void;
-  toggleGuide: (kind: 'bleed' | 'safe' | 'gutter' | 'margins') => void;
+  toggleGuide: (kind: 'bleed' | 'safe' | 'gutter' | 'margins' | 'grid') => void;
+  setSnapEnabled: (enabled: boolean) => void;
+  setPageViewMode: (mode: 'spread' | 'left' | 'right') => void;
+  setCanvasZoom: (zoom: number) => void;
+  setShortcutHelpOpen: (open: boolean) => void;
+  setPsdReport: (r: PsdImportReport | null) => void;
   setModal: (m: ModalState) => void;
   setWorkspaceOpen: (open: boolean) => void;
   setPreviewOpen: (open: boolean) => void;
@@ -163,6 +188,37 @@ interface AlbumStoreState {
   setSheetSplit: (split: boolean) => void;
   createSnapshot: (name: string) => Promise<void>;
   restoreSpreadFromSnapshot: (snapshotId: string, spreadId: string) => Promise<void>;
+
+  // Pro Studio Actions
+  reorderSpreads: (fromIdx: number, toIdx: number) => void;
+  duplicateSpread: (spreadId: string) => void;
+  applyBackground: (bg: BackgroundSpec, scope: 'spread' | 'album') => void;
+  applyMaskToScope: (mask: MaskShape, scope: 'selected' | 'spread' | 'album') => void;
+  applyEffectToScope: (effect: PhotoEffectKind, scope: 'selected' | 'spread' | 'album') => void;
+  addShapeElement: (shapeType: ShapeKind) => void;
+  addDecorationElement: (assetId: string) => void;
+  importCustomDecoration: () => Promise<void>;
+  duplicateElement: (elId?: string) => void;
+  toggleElementVisible: (elId: string) => void;
+  toggleElementLock: (elId: string) => void;
+  renameElement: (elId: string, name: string) => void;
+  moveLayerZ: (elId: string, dir: 'up' | 'down' | 'front' | 'back') => void;
+  copyPhotoStyle: () => void;
+  pastePhotoStyle: () => void;
+  saveCurrentStyle: (name: string) => Promise<void>;
+  applySavedStyle: (styleId: string, scope: 'selected' | 'spread' | 'album') => void;
+  deleteSavedStyle: (styleId: string) => Promise<void>;
+  resetSelectedPhotoStyle: () => void;
+  saveActiveSpreadAsPreset: (name: string) => Promise<void>;
+  deleteCustomPreset: (presetId: string) => Promise<void>;
+  exportCustomPresetsJson: () => Promise<void>;
+  importCustomPresetsJson: () => Promise<void>;
+  checkMissingPhotos: () => Promise<void>;
+  relinkMissingFolder: () => Promise<void>;
+  importPsdToSpread: () => Promise<void>;
+  exportProofingBundle: (password?: string) => Promise<void>;
+  importProofingComments: () => Promise<void>;
+  exportPortableBackup: () => Promise<void>;
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -282,6 +338,14 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   showSafe: true,
   showGutter: true,
   showMargins: false,
+  showGrid: false,
+  snapEnabled: true,
+  pageViewMode: 'spread',
+  canvasZoom: 1,
+  shortcutHelpOpen: false,
+  psdReport: null,
+  copiedStyle: null,
+  saveStatus: 'saved',
   workspaceOpen: false,
   previewOpen: false,
   presetsOpen: false,
@@ -320,8 +384,14 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       if (kind === 'bleed') return { showBleed: !s.showBleed };
       if (kind === 'safe') return { showSafe: !s.showSafe };
       if (kind === 'gutter') return { showGutter: !s.showGutter };
+      if (kind === 'grid') return { showGrid: !s.showGrid };
       return { showMargins: !s.showMargins };
     }),
+  setSnapEnabled: (snapEnabled) => set({ snapEnabled }),
+  setPageViewMode: (pageViewMode) => set({ pageViewMode }),
+  setCanvasZoom: (zoom) => set({ canvasZoom: clamp(zoom, 0.35, 3.0) }),
+  setShortcutHelpOpen: (shortcutHelpOpen) => set({ shortcutHelpOpen }),
+  setPsdReport: (psdReport) => set({ psdReport }),
   setModal: (modal) => set({ modal }),
   setWorkspaceOpen: (workspaceOpen) => set({ workspaceOpen }),
   setPreviewOpen: (previewOpen) => set({ previewOpen }),
@@ -1356,5 +1426,561 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     });
     set({ activeSpreadId: saved.id });
     get().toast('Restored spread cleanly', 'ok');
+  },
+
+  // ─── Pro Studio Actions ───────────────────────────────────────────────────
+  reorderSpreads: (fromIdx, toIdx) => {
+    if (fromIdx === toIdx) return;
+    get().mutate('Reorder Spreads', (draft) => {
+      if (fromIdx < 0 || fromIdx >= draft.spreads.length || toIdx < 0 || toIdx >= draft.spreads.length) return;
+      const [moved] = draft.spreads.splice(fromIdx, 1);
+      draft.spreads.splice(toIdx, 0, moved);
+      draft.spreads.forEach((s, i) => { s.sortOrder = i; });
+    });
+  },
+
+  duplicateSpread: (spreadId) => {
+    const proj = get().project;
+    if (!proj) return;
+    let newId = '';
+    get().mutate('Duplicate Spread', (draft) => {
+      const idx = draft.spreads.findIndex((s) => s.id === spreadId);
+      if (idx < 0) return;
+      const clone: SpreadRecord = JSON.parse(JSON.stringify(draft.spreads[idx]));
+      clone.id = makeId('sp');
+      clone.isLocked = false;
+      clone.variants.forEach((v) => {
+        v.id = makeId('var');
+        v.elements.forEach((e) => { e.id = makeId('el'); });
+      });
+      newId = clone.id;
+      draft.spreads.splice(idx + 1, 0, clone);
+      draft.spreads.forEach((s, i) => { s.sortOrder = i; });
+    });
+    if (newId) set({ activeSpreadId: newId });
+    get().toast('Spread duplicated', 'ok');
+  },
+
+  applyBackground: (bg, scope) => {
+    const sp = getActiveSpread(get());
+    if (!sp) return;
+    get().mutate(`Apply Background (${scope})`, (draft) => {
+      const targets = scope === 'album' ? draft.spreads.filter((s) => !s.isLocked) : [draft.spreads.find((s) => s.id === sp.id)!].filter(Boolean);
+      for (const t of targets) {
+        if (t.isLocked) continue;
+        const v = getActiveVariant(t);
+        if (!v) continue;
+        v.background = { ...bg };
+        v.bgHex = bg.color;
+      }
+    });
+    get().toast(`Applied background to ${scope === 'album' ? 'all unlocked spreads' : 'spread'}`, 'ok');
+  },
+
+  applyMaskToScope: (mask, scope) => {
+    const sp = getActiveSpread(get());
+    const selEl = get().selectedElId;
+    if (!sp) return;
+    get().mutate(`Apply Mask (${mask})`, (draft) => {
+      const ensureFree = (t: SpreadRecord) => {
+        const v = getActiveVariant(t);
+        if (!v) return null;
+        if (v.editorMode !== 'free') {
+          const res = resolveVariantElements(draft.config, v);
+          v.editorMode = 'free';
+          v.elements = [...res.photos, ...res.texts, ...res.shapes, ...res.decorations];
+        }
+        return v;
+      };
+      const targets = scope === 'album' ? draft.spreads.filter((s) => !s.isLocked) : [draft.spreads.find((s) => s.id === sp.id)!].filter(Boolean);
+      for (const t of targets) {
+        if (t.isLocked) continue;
+        const v = ensureFree(t);
+        if (!v) continue;
+        for (const el of v.elements) {
+          if (el.kind !== 'photo') continue;
+          if (scope === 'selected' && el.id !== selEl && t.id === sp.id) continue;
+          el.mask = mask;
+        }
+      }
+    });
+  },
+
+  applyEffectToScope: (effect, scope) => {
+    const sp = getActiveSpread(get());
+    const selEl = get().selectedElId;
+    const preset = PHOTO_EFFECT_PRESETS.find((p) => p.id === effect);
+    if (!sp || !preset) return;
+    get().mutate(`Apply Effect (${preset.label})`, (draft) => {
+      const ensureFree = (t: SpreadRecord) => {
+        const v = getActiveVariant(t);
+        if (!v) return null;
+        if (v.editorMode !== 'free') {
+          const res = resolveVariantElements(draft.config, v);
+          v.editorMode = 'free';
+          v.elements = [...res.photos, ...res.texts, ...res.shapes, ...res.decorations];
+        }
+        return v;
+      };
+      const targets = scope === 'album' ? draft.spreads.filter((s) => !s.isLocked) : [draft.spreads.find((s) => s.id === sp.id)!].filter(Boolean);
+      for (const t of targets) {
+        if (t.isLocked) continue;
+        const v = ensureFree(t);
+        if (!v) continue;
+        for (const el of v.elements) {
+          if (el.kind !== 'photo') continue;
+          if (scope === 'selected' && el.id !== selEl && t.id === sp.id) continue;
+          el.effect = effect;
+          if (effect === 'none') {
+            el.shadow = undefined;
+            el.borderWidthMm = 0;
+          } else {
+            if (preset.defaultBorderMm !== undefined) el.borderWidthMm = preset.defaultBorderMm;
+            if (preset.defaultBorderColor) el.borderColor = preset.defaultBorderColor;
+            if (preset.defaultCornerRadiusMm !== undefined) el.cornerRadiusMm = preset.defaultCornerRadiusMm;
+            if (preset.defaultShadow) el.shadow = { ...preset.defaultShadow };
+            if (preset.defaultRotation !== undefined) el.rotation = preset.defaultRotation;
+            if (preset.defaultAdjustments) el.adjustments = { ...(el.adjustments || {}), ...preset.defaultAdjustments };
+          }
+        }
+      }
+    });
+    get().toast(`Applied ${preset.label} effect`, 'ok');
+  },
+
+  addShapeElement: (shapeType) => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked) return;
+    let newId = '';
+    get().mutate(`Add ${shapeType}`, (draft) => {
+      const t = draft.spreads.find((s) => s.id === sp.id)!;
+      const v = getActiveVariant(t)!;
+      const tw = draft.config.trimWidthMm;
+      const th = draft.config.trimHeightMm;
+      const isLine = shapeType === 'line' || shapeType === 'divider';
+      const w = isLine ? tw * 0.35 : th * 0.35;
+      const h = isLine ? 6 : th * 0.35;
+      const el: ShapeElement = {
+        id: makeId('sh'),
+        kind: 'shape',
+        shapeType,
+        name: `Shape (${shapeType})`,
+        x: Number(((tw - w) / 2).toFixed(2)),
+        y: Number(((th - h) / 2).toFixed(2)),
+        w: Number(w.toFixed(2)),
+        h: Number(h.toFixed(2)),
+        rotation: 0,
+        fill: shapeType === 'frame' ? 'transparent' : 'rgba(245,158,11,0.18)',
+        stroke: '#C8A054',
+        strokeWidthMm: isLine ? 1.2 : 1.5,
+        cornerRadiusMm: 0,
+        opacity: 1,
+        visible: true,
+        locked: false,
+      };
+      newId = el.id;
+      v.elements.push(el);
+    });
+    if (newId) set({ selectedElId: newId, selectedPhotoId: null, rightTab: 'element' });
+  },
+
+  addDecorationElement: (assetId) => {
+    const sp = getActiveSpread(get());
+    const asset = DECORATION_ASSETS.find((a) => a.id === assetId);
+    if (!sp || sp.isLocked || !asset) return;
+    let newId = '';
+    get().mutate(`Add ${asset.name}`, (draft) => {
+      const t = draft.spreads.find((s) => s.id === sp.id)!;
+      const v = getActiveVariant(t)!;
+      const tw = draft.config.trimWidthMm;
+      const th = draft.config.trimHeightMm;
+      const h = th * 0.24;
+      const w = Math.min(tw * 0.6, h * asset.aspect);
+      const el: DecorationElement = {
+        id: makeId('deco'),
+        kind: 'decoration',
+        name: asset.name,
+        assetId: asset.id,
+        svgMarkup: asset.svgMarkup,
+        tint: asset.defaultTint,
+        x: Number(((tw - w) / 2).toFixed(2)),
+        y: Number(((th - h) / 2).toFixed(2)),
+        w: Number(w.toFixed(2)),
+        h: Number(h.toFixed(2)),
+        rotation: 0,
+        opacity: 0.95,
+        visible: true,
+        locked: false,
+      };
+      newId = el.id;
+      v.elements.push(el);
+    });
+    if (newId) set({ selectedElId: newId, selectedPhotoId: null, rightTab: 'element' });
+  },
+
+  importCustomDecoration: async () => {
+    const proj = get().project;
+    const sp = getActiveSpread(get());
+    if (!proj || !sp || sp.isLocked) return;
+    try {
+      const res = await window.albumApi.importDecorationAsset(proj.id);
+      if (!res) return;
+      let newId = '';
+      get().mutate(`Import Decoration`, (draft) => {
+        const t = draft.spreads.find((s) => s.id === sp.id)!;
+        const v = getActiveVariant(t)!;
+        const tw = draft.config.trimWidthMm;
+        const th = draft.config.trimHeightMm;
+        const el: DecorationElement = {
+          id: makeId('deco'),
+          kind: 'decoration',
+          name: res.name,
+          svgMarkup: res.kind === 'svg' ? res.svgMarkup : undefined,
+          imagePath: res.kind === 'png' ? res.mediaUrl : undefined,
+          tint: res.kind === 'svg' ? '#C8A054' : null,
+          x: Number((tw * 0.35).toFixed(2)),
+          y: Number((th * 0.3).toFixed(2)),
+          w: Number((th * 0.35).toFixed(2)),
+          h: Number((th * 0.35).toFixed(2)),
+          rotation: 0,
+          opacity: 1,
+          visible: true,
+          locked: false,
+        };
+        newId = el.id;
+        v.elements.push(el);
+      });
+      if (newId) set({ selectedElId: newId, selectedPhotoId: null, rightTab: 'element' });
+      get().toast(`Imported decoration "${res.name}"`, 'ok');
+    } catch (err) {
+      get().toast(String((err as Error)?.message || err), 'err');
+    }
+  },
+
+  duplicateElement: (elId) => {
+    const sp = getActiveSpread(get());
+    const targetId = elId || get().selectedElId;
+    if (!sp || sp.isLocked || !targetId) return;
+    let newId = '';
+    get().mutate('Duplicate Element', (draft) => {
+      const t = draft.spreads.find((s) => s.id === sp.id)!;
+      const v = getActiveVariant(t)!;
+      const idx = v.elements.findIndex((e) => e.id === targetId);
+      if (idx < 0) return;
+      const clone = JSON.parse(JSON.stringify(v.elements[idx]));
+      clone.id = makeId('el');
+      clone.x = Number((clone.x + 8).toFixed(2));
+      clone.y = Number((clone.y + 8).toFixed(2));
+      newId = clone.id;
+      v.elements.splice(idx + 1, 0, clone);
+    });
+    if (newId) set({ selectedElId: newId });
+  },
+
+  toggleElementVisible: (elId) => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked) return;
+    get().mutate('Toggle Layer Visibility', (draft) => {
+      const t = draft.spreads.find((s) => s.id === sp.id)!;
+      const v = getActiveVariant(t)!;
+      const el = v.elements.find((e) => e.id === elId);
+      if (el) el.visible = el.visible === false ? true : false;
+    });
+  },
+
+  toggleElementLock: (elId) => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked) return;
+    get().mutate('Toggle Layer Lock', (draft) => {
+      const t = draft.spreads.find((s) => s.id === sp.id)!;
+      const v = getActiveVariant(t)!;
+      const el = v.elements.find((e) => e.id === elId);
+      if (el) el.locked = !el.locked;
+    });
+  },
+
+  renameElement: (elId, name) => {
+    const sp = getActiveSpread(get());
+    if (!sp) return;
+    get().mutate('Rename Layer', (draft) => {
+      const t = draft.spreads.find((s) => s.id === sp.id)!;
+      const v = getActiveVariant(t)!;
+      const el = v.elements.find((e) => e.id === elId);
+      if (el) el.name = name;
+    }, `rename:${elId}`);
+  },
+
+  moveLayerZ: (elId, dir) => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked) return;
+    get().mutate('Reorder Layer', (draft) => {
+      const t = draft.spreads.find((s) => s.id === sp.id)!;
+      const v = getActiveVariant(t)!;
+      const idx = v.elements.findIndex((e) => e.id === elId);
+      if (idx < 0) return;
+      const [item] = v.elements.splice(idx, 1);
+      if (dir === 'up') v.elements.splice(Math.min(v.elements.length, idx + 1), 0, item);
+      else if (dir === 'down') v.elements.splice(Math.max(0, idx - 1), 0, item);
+      else if (dir === 'front') v.elements.push(item);
+      else v.elements.unshift(item);
+    });
+  },
+
+  copyPhotoStyle: () => {
+    const sp = getActiveSpread(get());
+    const selEl = get().selectedElId;
+    const v = getActiveVariant(sp);
+    if (!v || !selEl) return;
+    const el = v.elements.find((e): e is FreePhotoElement => e.id === selEl && e.kind === 'photo');
+    if (!el) return;
+    const payload: SavedStylePayload = {
+      borderWidthMm: el.borderWidthMm,
+      borderColor: el.borderColor,
+      cornerRadiusMm: el.cornerRadiusMm,
+      opacity: el.opacity,
+      blendMode: el.blendMode,
+      shadow: el.shadow ? { ...el.shadow } : undefined,
+      mask: el.mask,
+      effect: el.effect,
+      adjustments: el.adjustments ? { ...el.adjustments } : undefined,
+    };
+    set({ copiedStyle: payload });
+    get().toast('Copied photo style', 'ok');
+  },
+
+  pastePhotoStyle: () => {
+    const sp = getActiveSpread(get());
+    const selEl = get().selectedElId;
+    const style = get().copiedStyle;
+    if (!sp || sp.isLocked || !selEl || !style) return;
+    get().mutate('Paste Photo Style', (draft) => {
+      const t = draft.spreads.find((s) => s.id === sp.id)!;
+      const v = getActiveVariant(t)!;
+      const el = v.elements.find((e): e is FreePhotoElement => e.id === selEl && e.kind === 'photo');
+      if (!el) return;
+      Object.assign(el, JSON.parse(JSON.stringify(style)));
+    });
+    get().toast('Pasted photo style', 'ok');
+  },
+
+  saveCurrentStyle: async (name) => {
+    const proj = get().project;
+    const sp = getActiveSpread(get());
+    const selEl = get().selectedElId;
+    const v = getActiveVariant(sp);
+    if (!proj || !v || !selEl) {
+      get().toast('Select a styled photo first', 'info');
+      return;
+    }
+    const el = v.elements.find((e): e is FreePhotoElement => e.id === selEl && e.kind === 'photo');
+    if (!el) return;
+    const rec: SavedStyleRecord = {
+      id: makeId('sty'),
+      name,
+      createdAt: new Date().toISOString(),
+      payload: {
+        borderWidthMm: el.borderWidthMm,
+        borderColor: el.borderColor,
+        cornerRadiusMm: el.cornerRadiusMm,
+        opacity: el.opacity,
+        blendMode: el.blendMode,
+        shadow: el.shadow ? { ...el.shadow } : undefined,
+        mask: el.mask,
+        effect: el.effect,
+        adjustments: el.adjustments ? { ...el.adjustments } : undefined,
+      },
+    };
+    const list = await window.albumApi.saveStyle(proj.id, rec);
+    set((s) => ({ project: s.project ? { ...s.project, savedStyles: list } : null }));
+    get().toast(`Saved style "${name}"`, 'ok');
+  },
+
+  applySavedStyle: (styleId, scope) => {
+    const proj = get().project;
+    const sp = getActiveSpread(get());
+    const selEl = get().selectedElId;
+    const style = proj?.savedStyles?.find((s) => s.id === styleId);
+    if (!proj || !sp || !style) return;
+    get().mutate(`Apply Style (${style.name})`, (draft) => {
+      const targets = scope === 'album' ? draft.spreads.filter((s) => !s.isLocked) : [draft.spreads.find((s) => s.id === sp.id)!].filter(Boolean);
+      for (const t of targets) {
+        if (t.isLocked) continue;
+        const v = getActiveVariant(t);
+        if (!v) continue;
+        for (const el of v.elements) {
+          if (el.kind !== 'photo') continue;
+          if (scope === 'selected' && el.id !== selEl && t.id === sp.id) continue;
+          Object.assign(el, JSON.parse(JSON.stringify(style.payload)));
+        }
+      }
+    });
+    get().toast(`Applied "${style.name}"`, 'ok');
+  },
+
+  deleteSavedStyle: async (styleId) => {
+    const proj = get().project;
+    if (!proj) return;
+    const list = await window.albumApi.deleteStyle(proj.id, styleId);
+    set((s) => ({ project: s.project ? { ...s.project, savedStyles: list } : null }));
+  },
+
+  resetSelectedPhotoStyle: () => {
+    const sp = getActiveSpread(get());
+    const selEl = get().selectedElId;
+    if (!sp || sp.isLocked || !selEl) return;
+    get().mutate('Reset Photo Style', (draft) => {
+      const t = draft.spreads.find((s) => s.id === sp.id)!;
+      const v = getActiveVariant(t)!;
+      const el = v.elements.find((e): e is FreePhotoElement => e.id === selEl && e.kind === 'photo');
+      if (!el) return;
+      el.borderWidthMm = 0;
+      el.borderColor = '#FFFFFF';
+      el.cornerRadiusMm = 0;
+      el.opacity = 1;
+      el.blendMode = 'normal';
+      el.fitMode = 'fill';
+      el.flipX = false;
+      el.flipY = false;
+      el.mask = 'none';
+      el.effect = 'none';
+      el.shadow = undefined;
+      el.adjustments = undefined;
+    });
+    get().toast('Reset photo styling', 'info');
+  },
+
+  saveActiveSpreadAsPreset: async (name) => {
+    const proj = get().project;
+    const sp = getActiveSpread(get());
+    const v = getActiveVariant(sp);
+    if (!proj || !v) return;
+    const res = resolveVariantElements(proj.config, v);
+    if (!res.photos.length) {
+      get().toast('Add at least one photo frame first', 'info');
+      return;
+    }
+    const box = getSpreadContentBoxes(proj.config, { ...v, sheetSplit: false }).full!;
+    const preset = createPresetFromFrames(name, res.photos, box, 'editorial');
+    if (!preset) return;
+    const rec: CustomPresetRecord = { ...preset, isCustom: true, createdAt: new Date().toISOString() };
+    const list = await window.albumApi.saveCustomPreset(proj.id, rec);
+    set((s) => ({ project: s.project ? { ...s.project, customPresets: list } : null }));
+    get().toast(`Saved custom preset "${rec.name}"`, 'ok');
+  },
+
+  deleteCustomPreset: async (presetId) => {
+    const proj = get().project;
+    if (!proj) return;
+    const list = await window.albumApi.deleteCustomPreset(proj.id, presetId);
+    set((s) => ({ project: s.project ? { ...s.project, customPresets: list } : null }));
+  },
+
+  exportCustomPresetsJson: async () => {
+    const proj = get().project;
+    if (!proj) return;
+    const out = await window.albumApi.exportCustomPresetsJson(proj.id);
+    if (out) get().toast(`Exported custom presets to JSON`, 'ok');
+  },
+
+  importCustomPresetsJson: async () => {
+    const proj = get().project;
+    if (!proj) return;
+    const res = await window.albumApi.importCustomPresetsJson(proj.id);
+    if (!res) return;
+    set((s) => ({ project: s.project ? { ...s.project, customPresets: res.customPresets } : null }));
+    get().toast(`Imported ${res.imported} custom preset(s)`, 'ok');
+  },
+
+  checkMissingPhotos: async () => {
+    const proj = get().project;
+    if (!proj) return;
+    const res = await window.albumApi.checkMissingPhotos(proj.id);
+    if (res.missingIds.length === 0) get().toast('All original photographs are linked and accessible', 'ok');
+    else get().toast(`${res.missingIds.length} original photo(s) missing — use Relink Folder`, 'err');
+    set((s) => ({
+      project: s.project
+        ? {
+            ...s.project,
+            photos: s.project.photos.map((p) => ({ ...p, isMissing: res.missingIds.includes(p.id) })),
+          }
+        : null,
+    }));
+  },
+
+  relinkMissingFolder: async () => {
+    const proj = get().project;
+    if (!proj) return;
+    const res = await window.albumApi.relinkMissingFolder(proj.id);
+    if (res.relinked > 0) {
+      set((s) => ({ project: s.project ? { ...s.project, photos: res.photos } : null }));
+      get().toast(`Relinked ${res.relinked} missing photograph(s)`, 'ok');
+    } else {
+      get().toast('No missing files matched in selected folder', 'info');
+    }
+  },
+
+  importPsdToSpread: async () => {
+    const proj = get().project;
+    const sp = getActiveSpread(get());
+    if (!proj || !sp) return;
+    set({ busyMessage: 'Parsing layered PSD document…' });
+    try {
+      const res = await window.albumApi.importPsd(proj.id, true);
+      if (!res) return;
+      get().mutate('Import PSD Layers', (draft) => {
+        const t = draft.spreads.find((s) => s.id === sp.id)!;
+        const v = getActiveVariant(t)!;
+        if (v.editorMode !== 'free') {
+          const existing = resolveVariantElements(draft.config, v);
+          v.editorMode = 'free';
+          v.elements = [...existing.photos, ...existing.texts, ...existing.shapes, ...existing.decorations];
+        }
+        for (const el of res.elements) {
+          if (el.kind === 'decoration' && el.imagePath && !el.imagePath.startsWith('media://')) {
+            const fname = el.imagePath.split(/[\\/]/).pop() || '';
+            el.imagePath = `media://${encodeURIComponent(proj.id)}/assets/${encodeURIComponent(fname)}`;
+          }
+          v.elements.push(el);
+        }
+      });
+      set({ psdReport: res.report });
+      get().toast(`Imported ${res.report.importedLayers} layer(s) from ${res.report.filename}`, 'ok');
+    } catch (err) {
+      get().toast(`PSD import failed: ${String((err as Error)?.message || err)}`, 'err');
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  exportProofingBundle: async (password) => {
+    const proj = get().project;
+    if (!proj) return;
+    set({ busyMessage: 'Generating offline HTML client proofing bundle…' });
+    try {
+      const res = await window.albumApi.exportProofingBundle(proj.id, password);
+      if (!res) return;
+      get().toast(`Exported offline proof (${res.spreadCount} spreads)`, 'ok');
+      await window.albumApi.openPath(res.htmlPath);
+    } catch (err) {
+      get().toast(String((err as Error)?.message || err), 'err');
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  importProofingComments: async () => {
+    const proj = get().project;
+    if (!proj) return;
+    const res = await window.albumApi.importProofingComments(proj.id);
+    if (!res) return;
+    set((s) => ({ project: s.project ? { ...s.project, proofComments: res.comments } : null }));
+    get().toast(`Imported ${res.imported} client proofing comment(s)`, 'ok');
+  },
+
+  exportPortableBackup: async () => {
+    const proj = get().project;
+    if (!proj) return;
+    const out = await window.albumApi.exportPortableProject(proj.id);
+    if (out) get().toast('Portable project ZIP backup saved', 'ok');
   },
 }));

@@ -34,6 +34,11 @@ export function Modals() {
   const [expRange, setExpRange] = useState('all');
   const [expPrefix, setExpPrefix] = useState('wedding_album');
   const [expDir, setExpDir] = useState('');
+  const [expPageMode, setExpPageMode] = useState<'spreads' | 'pages'>('spreads');
+  const [expZip, setExpZip] = useState(false);
+  const [expQuality, setExpQuality] = useState(94);
+  const [expTemplate, setExpTemplate] = useState('{prefix}_{index}');
+  const [proofPw, setProofPw] = useState('');
   const [validation, setValidation] = useState<ExportValidationResult | null>(null);
   const [progress, setProgress] = useState<ExportProgressEvent | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -252,12 +257,18 @@ export function Modals() {
           format: expFormat,
           dpi: expDpi,
           colorIcc: expIcc,
-          quality: 0.94,
+          quality: expQuality / 100,
           rangeStr: expRange,
           prefix: expPrefix.trim() || 'album',
+          pageMode: expPageMode,
+          zipOutput: expZip,
+          filenameTemplate: expTemplate,
         });
-        toast(`Exported ${res.exportedCount} spread(s)!`, 'ok');
-        await window.albumApi.openPath(res.outputDir);
+        if (res.cancelled) toast('Export cancelled', 'info');
+        else {
+          toast(`Exported ${res.exportedCount} file(s)!`, 'ok');
+          await window.albumApi.openPath(res.outputDir);
+        }
       } catch (err) {
         toast(`Export failed: ${String(err)}`, 'err');
       } finally {
@@ -295,6 +306,66 @@ export function Modals() {
           <label className="text-[11px] text-dim uppercase">Spread Range
             <input value={expRange} onChange={(e) => setExpRange(e.target.value)} className="mt-1 w-full bg-app border border-line rounded px-2.5 py-1.5 text-fg mono text-xs" />
           </label>
+          <label className="text-[11px] text-dim uppercase">Output Mode
+            <select value={expPageMode} onChange={(e) => setExpPageMode(e.target.value as 'spreads' | 'pages')} className="mt-1 w-full bg-app border border-line rounded px-2.5 py-1.5 text-fg text-xs">
+              <option value="spreads">Complete Spreads ({validation ? `${validation.pixelWidth}×${validation.pixelHeight}` : 'Full'})</option>
+              <option value="pages">Individual Pages (L/R Split)</option>
+            </select>
+          </label>
+          <label className="text-[11px] text-dim uppercase">Filename Template
+            <input value={expTemplate} onChange={(e) => setExpTemplate(e.target.value)} placeholder="{prefix}_{index}" className="mt-1 w-full bg-app border border-line rounded px-2.5 py-1.5 text-fg mono text-xs" />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-app/50 border border-line rounded-lg px-3 py-2 text-xs">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={expZip} onChange={(e) => setExpZip(e.target.checked)} className="accent-amber-500" />
+            <span>Package as complete album <strong>.ZIP</strong></span>
+          </label>
+          {(expFormat === 'jpeg' || expFormat === 'pdf') && (
+            <label className="flex items-center gap-2 text-[11px] text-muted">
+              <span>JPEG Quality: <strong className="text-fg mono">{expQuality}%</strong></span>
+              <input type="range" min={60} max={100} value={expQuality} onChange={(e) => setExpQuality(Number(e.target.value))} className="w-24 accent-amber-500" />
+            </label>
+          )}
+        </div>
+
+        <div className="text-[10px] text-dim bg-app/40 border border-line rounded px-2.5 py-1.5">
+          Colour pipeline note: Exports render in <strong>sRGB / Display-P3 RGB</strong> via Sharp/libvips using original source files (never cached thumbnails). CMYK soft-proofing/conversion should be completed at your print lab or ICC RIP profile step.
+        </div>
+
+        <div className="bg-elevated border border-line rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[11px]">
+            <div className="font-semibold text-fg">Offline Client Proofing &amp; Backup</div>
+            <div className="text-[10px] text-muted">Generate a mobile-friendly HTML proof (no cloud required).</div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="password"
+              value={proofPw}
+              onChange={(e) => setProofPw(e.target.value)}
+              placeholder="Optional password"
+              className="w-28 bg-app border border-line rounded px-2 py-1 text-[11px] outline-none focus:border-accent"
+            />
+            <button
+              onClick={() => useAlbumStore.getState().exportProofingBundle(proofPw || undefined)}
+              className="px-2.5 py-1 rounded bg-app border border-line hover:border-accent text-[11px] cursor-pointer"
+            >
+              Export Proof
+            </button>
+            <button
+              onClick={() => useAlbumStore.getState().importProofingComments()}
+              className="px-2.5 py-1 rounded bg-app border border-line hover:border-accent text-[11px] cursor-pointer"
+            >
+              Import Feedback
+            </button>
+            <button
+              onClick={() => useAlbumStore.getState().exportPortableBackup()}
+              className="px-2.5 py-1 rounded bg-app border border-line hover:border-accent text-[11px] cursor-pointer"
+            >
+              Backup ZIP
+            </button>
+          </div>
         </div>
 
         <div className="flex gap-2 items-end">
@@ -333,7 +404,11 @@ export function Modals() {
         </div>
       </>,
       <>
-        <button onClick={() => setModal(null)} disabled={exporting} className="px-3 py-1.5 rounded bg-elevated border border-line text-xs cursor-pointer">Close</button>
+        {exporting ? (
+          <button onClick={() => window.albumApi.cancelExport()} className="px-3 py-1.5 rounded bg-red-600 text-white text-xs cursor-pointer">Cancel Export</button>
+        ) : (
+          <button onClick={() => setModal(null)} className="px-3 py-1.5 rounded bg-elevated border border-line text-xs cursor-pointer">Close</button>
+        )}
         <button onClick={start} disabled={exporting || Boolean(validation?.blockers.length)} className="px-4 py-1.5 rounded bg-accent text-neutral-950 font-semibold text-xs hover:bg-amber-400 disabled:opacity-40 cursor-pointer">
           {exporting ? 'Exporting…' : `Export ${expFormat.toUpperCase()}`}
         </button>

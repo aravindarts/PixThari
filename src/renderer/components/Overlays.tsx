@@ -118,6 +118,8 @@ export function PreviewOverlay() {
   const { project, previewOpen, setPreviewOpen, setActiveSpread } = store;
   const ref = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 900, h: 600 });
+  const [flipEnabled, setFlipEnabled] = useState(true);
+  const [flipDir, setFlipDir] = useState<'next' | 'prev' | null>(null);
 
   useEffect(() => {
     if (!previewOpen || !ref.current) return;
@@ -129,17 +131,29 @@ export function PreviewOverlay() {
     return () => ro.disconnect();
   }, [previewOpen]);
 
+  const go = (targetId: string, dir: 'next' | 'prev') => {
+    if (flipEnabled) {
+      setFlipDir(dir);
+      setTimeout(() => {
+        setActiveSpread(targetId);
+        setFlipDir(null);
+      }, 150);
+    } else {
+      setActiveSpread(targetId);
+    }
+  };
+
   useEffect(() => {
     if (!previewOpen || !project) return;
     const onKey = (e: KeyboardEvent) => {
       const idx = Math.max(0, project.spreads.findIndex((s) => s.id === store.activeSpreadId));
       if (e.key === 'Escape') setPreviewOpen(false);
-      else if (e.key === 'ArrowRight' && idx < project.spreads.length - 1) setActiveSpread(project.spreads[idx + 1].id);
-      else if (e.key === 'ArrowLeft' && idx > 0) setActiveSpread(project.spreads[idx - 1].id);
+      else if (e.key === 'ArrowRight' && idx < project.spreads.length - 1) go(project.spreads[idx + 1].id, 'next');
+      else if (e.key === 'ArrowLeft' && idx > 0) go(project.spreads[idx - 1].id, 'prev');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [previewOpen, project, store.activeSpreadId, setActiveSpread, setPreviewOpen]);
+  }, [previewOpen, project, store.activeSpreadId, setPreviewOpen, flipEnabled]);
 
   if (!previewOpen || !project) return null;
   const idx = Math.max(0, project.spreads.findIndex((s) => s.id === store.activeSpreadId));
@@ -154,15 +168,33 @@ export function PreviewOverlay() {
           <span className="mono text-xs text-muted">Spread {idx + 1} / {project.spreads.length}</span>
         </div>
         <div className="flex items-center gap-2">
-          <button disabled={idx <= 0} onClick={() => setActiveSpread(project.spreads[idx - 1].id)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-elevated border border-line disabled:opacity-40 cursor-pointer"><ChevronLeft size={14} /> Prev</button>
-          <button disabled={idx >= project.spreads.length - 1} onClick={() => setActiveSpread(project.spreads[idx + 1].id)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-elevated border border-line disabled:opacity-40 cursor-pointer">Next <ChevronRight size={14} /></button>
+          <button
+            onClick={() => setFlipEnabled(!flipEnabled)}
+            className={`px-2.5 py-1 rounded border text-xs cursor-pointer ${flipEnabled ? 'bg-amber-500/15 border-amber-500/50 text-amber-300' : 'bg-elevated border-line text-muted'}`}
+          >
+            Page Turn: {flipEnabled ? 'ON' : 'OFF'}
+          </button>
+          <button disabled={idx <= 0} onClick={() => go(project.spreads[idx - 1].id, 'prev')} className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-elevated border border-line disabled:opacity-40 cursor-pointer"><ChevronLeft size={14} /> Prev</button>
+          <button disabled={idx >= project.spreads.length - 1} onClick={() => go(project.spreads[idx + 1].id, 'next')} className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-elevated border border-line disabled:opacity-40 cursor-pointer">Next <ChevronRight size={14} /></button>
           <button onClick={() => setPreviewOpen(false)} className="inline-flex items-center gap-1 px-3 py-1 rounded bg-accent text-neutral-950 font-semibold text-xs cursor-pointer"><X size={13} /> Exit</button>
         </div>
       </div>
-      <div ref={ref} className="flex-1 relative overflow-hidden">
-        {spread && variant && (
-          <SpreadCanvas config={project.config} spread={spread} variant={variant} photos={project.photos} width={size.w} height={size.h} padding={44} showBleed={false} showSafe={false} showGutter />
-        )}
+      <div
+        ref={ref}
+        className="flex-1 relative overflow-hidden"
+        style={{ perspective: '1600px' }}
+      >
+        <div
+          className="w-full h-full transition-transform duration-200 ease-out"
+          style={{
+            transform: flipDir === 'next' ? 'rotateY(-14deg) scale(0.97)' : flipDir === 'prev' ? 'rotateY(14deg) scale(0.97)' : 'rotateY(0deg) scale(1)',
+            opacity: flipDir ? 0.65 : 1,
+          }}
+        >
+          {spread && variant && (
+            <SpreadCanvas config={project.config} spread={spread} variant={variant} photos={project.photos} width={size.w} height={size.h} padding={44} showBleed={false} showSafe={false} showGutter />
+          )}
+        </div>
       </div>
     </div>
   );

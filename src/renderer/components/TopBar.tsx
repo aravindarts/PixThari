@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, Eye, Info, Moon, Plus, Redo2, Sparkles, Sun, Undo2 } from 'lucide-react';
+import { ArrowLeft, Download, Eye, Grid2x2, Info, Keyboard, Moon, Plus, Redo2, Sparkles, Sun, Undo2 } from 'lucide-react';
 import { useAlbumStore } from '../store/useAlbumStore';
 import { PixThariLogo } from './PixThariLogo';
 import type { ProjectStatus, Unit } from '../../shared/types';
@@ -7,6 +7,7 @@ export function TopBar() {
   const {
     theme, toggleTheme, view, setView, project, closeProject, setModal,
     importPhotos, undo, redo, undoStack, redoStack, setPreviewOpen, createDemoProject, mutate,
+    setShortcutHelpOpen,
   } = useAlbumStore();
 
   const btnBase = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
@@ -64,15 +65,21 @@ export function TopBar() {
       <div className="flex items-center bg-app border border-line rounded-md p-0.5 gap-0.5">
         <button
           onClick={() => setView('selection')}
-          className={`px-3 py-1 rounded text-xs font-medium cursor-pointer transition ${view === 'selection' ? 'bg-elevated text-accent' : 'text-muted hover:text-fg'}`}
+          className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition ${view === 'selection' ? 'bg-elevated text-accent' : 'text-muted hover:text-fg'}`}
         >
-          1. Photos &amp; Select ({project.photos.length})
+          1. Select ({project.photos.length})
         </button>
         <button
           onClick={() => setView('editor')}
-          className={`px-3 py-1 rounded text-xs font-medium cursor-pointer transition ${view === 'editor' ? 'bg-elevated text-accent' : 'text-muted hover:text-fg'}`}
+          className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition ${view === 'editor' ? 'bg-elevated text-accent' : 'text-muted hover:text-fg'}`}
         >
-          2. Album Editor ({project.spreads.length})
+          2. Editor ({project.spreads.length})
+        </button>
+        <button
+          onClick={() => setView('overview')}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition ${view === 'overview' ? 'bg-elevated text-accent' : 'text-muted hover:text-fg'}`}
+        >
+          <Grid2x2 size={12} /> 3. Overview
         </button>
       </div>
 
@@ -96,6 +103,9 @@ export function TopBar() {
         >
           {(['in', 'cm', 'mm', 'px'] as Unit[]).map((u) => <option key={u} value={u}>{u}</option>)}
         </select>
+        <button onClick={() => setShortcutHelpOpen(true)} className={`${btnBase} hover:bg-hover text-muted`} title="Keyboard Shortcuts (?)">
+          <Keyboard size={14} />
+        </button>
         <button onClick={() => setPreviewOpen(true)} className={`${btnBase} bg-elevated border border-line hover:bg-hover`}>
           <Eye size={13} /> Preview
         </button>

@@ -7,7 +7,8 @@ export const PRESET_GRID_COLS = 4;
 
 export function getPresetsForTab(tabId: string) {
   const tabDef = PRESET_TABS.find((t) => t.id === tabId) || PRESET_TABS[0];
-  return LAYOUT_PRESETS.filter((p) => tabDef.match(p.photoCount));
+  const custom = useAlbumStore.getState().project?.customPresets || [];
+  return [...custom, ...LAYOUT_PRESETS].filter((p) => tabDef.match(p.photoCount));
 }
 
 export function LayoutPresetsDropdown() {
@@ -22,6 +23,9 @@ export function LayoutPresetsDropdown() {
     setPresetsFocusIdx,
     togglePresetsDropdown,
     applyLayoutPreset,
+    saveActiveSpreadAsPreset,
+    exportCustomPresetsJson,
+    importCustomPresetsJson,
     toast,
   } = store;
 
@@ -259,7 +263,27 @@ export function LayoutPresetsDropdown() {
               ) : (
                 <span>Ready</span>
               )}
-              <span className="text-dim mono">56 total presets</span>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => saveActiveSpreadAsPreset(`Custom ${(project?.spreads.length || 1)}`)}
+                  className="px-1.5 py-0.5 rounded bg-elevated border border-line hover:border-accent text-[9px] cursor-pointer"
+                >
+                  + Save Current
+                </button>
+                <button
+                  onClick={importCustomPresetsJson}
+                  className="px-1.5 py-0.5 rounded bg-elevated border border-line hover:border-accent text-[9px] cursor-pointer"
+                >
+                  Import JSON
+                </button>
+                <button
+                  onClick={exportCustomPresetsJson}
+                  className="px-1.5 py-0.5 rounded bg-elevated border border-line hover:border-accent text-[9px] cursor-pointer"
+                >
+                  Export JSON
+                </button>
+                <span className="text-dim mono">{LAYOUT_PRESETS.length + (project?.customPresets?.length || 0)} total</span>
+              </div>
             </div>
             <div className="text-dim mono flex flex-wrap gap-x-2.5 gap-y-0.5">
               <span><b className="text-muted">1–9</b> Apply</span>
