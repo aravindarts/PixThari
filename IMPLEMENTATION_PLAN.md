@@ -93,19 +93,25 @@ Every milestone ends with:
 
 ## Progress Tracker
 
-| Milestone | Status | Commit |
+| Milestone | Status | Notes |
 | --- | --- | --- |
-| Backup & `v0.5.0-backup` + `BASELINE.md` | Completed | Pending |
-| Research, `FEATURE_GAP_ANALYSIS.md`, `IMPLEMENTATION_PLAN.md` | Completed | Pending |
-| M1.1 Schema v2 & persistence/recovery | Pending | — |
-| M1.2 Toolbar, sidebar, canvas snap/zoom, timeline reorder | Pending | — |
-| M1.3 Layout engine 1–15 photos & custom presets | Pending | — |
-| M1.4 Print export (pages/spreads, ZIP, presets, quality) | Pending | — |
-| M1.5 Shortcut manager & reference modal | Pending | — |
-| M2.1 Photo editing & effects engine (Konva + Sharp parity) | Pending | — |
-| M2.2 Properties, style management & layers panel | Pending | — |
-| M2.3 Bottom creative toolbar & sanitized SVG import | Pending | — |
-| M2.4 Album overview & page-turn preview | Pending | — |
-| M3.1 PSD import w/ compatibility report | Pending | — |
-| M3.2 Offline client proofing export | Pending | — |
-| M4 Performance, CI, docs & license audit | Pending | — |
+| Backup & `v0.5.0-backup` + `BASELINE.md` | Completed | Annotated tag on `9534d73`, branch `feature/pro-studio-upgrade` |
+| Research, `FEATURE_GAP_ANALYSIS.md`, `IMPLEMENTATION_PLAN.md` | Completed | Clean-room functional audit committed (`6392c68`) |
+| M1.1 Schema v2 & persistence/recovery | Completed | `custom_presets`, `saved_styles`, `proofing_comments`, crash recovery flag, missing-photo check & relink, portable ZIP backup |
+| M1.2 Toolbar, sidebar, canvas snap/zoom, timeline reorder | Completed | Search, fav/dup filters, usage count badges, thumb density, `1|2`/`P1`/`P2`, grid, smart snap guides, canvas zoom, timeline drag-reorder & duplicate |
+| M1.3 Layout engine 1–15 photos & custom presets | Completed | Expanded to **70 verified non-overlapping presets** covering **1–15 photos**, save custom preset from spread, JSON import/export |
+| M1.4 Print export (pages/spreads, ZIP, presets, quality) | Completed | `12×30` & `8×24` presets, spreads vs L/R split pages, ZIP archive export, JPEG quality slider, filename template, cancel export, RGB/CMYK note |
+| M1.5 Shortcut manager & reference modal | Completed | Searchable `?`/`Ctrl+/` modal + `Ctrl+D`, `Ctrl+]`/`[`, `Ctrl+Shift+C`/`V`, `PageUp`/`PageDown`, `Ctrl+Shift+P` |
+| M2.1 Photo editing & effects engine (Konva + Sharp parity) | Completed | Shared `photoEffects.ts`: Fit/Fill/Stretch, Flip H/V, opacity, blend modes, shadows, 8 masks, 8 creative effects, 13 color adjustments |
+| M2.2 Properties, style management & layers panel | Completed | `LayersPanel.tsx` (visibility/lock/rename/duplicate/z-order/delete), Copy/Paste/Save/Reset Style, selective scope apply |
+| M2.3 Bottom creative toolbar & sanitized SVG import | Completed | `CreativeToolbar.tsx` + `decorations.ts`: solids, 12 gradients, 6 procedural textures, 12 wedding/editorial SVGs, shapes, PNG/sanitized SVG import |
+| M2.4 Album overview & page-turn preview | Completed | `OverviewView.tsx` (grid, drag-reorder, multi-select batch bg, unused/dup/empty/low-res warnings) + 3D page-turn flip preview |
+| M3.1 PSD import w/ compatibility report | Completed | `electron/psdImport.ts` (`ag-psd`, MIT): raster/text/opacity/visibility/blend/groups + Compatibility Report modal + flattened fallback |
+| M3.2 Offline client proofing export | Completed | `electron/proofingExport.ts`: mobile-friendly HTML proof, comments/change requests/approval, resolved filter, optional SHA-256 password, JSON import/export |
+| M4 Tests, CI, docs & license audit | Completed | `tests/photoEffects.test.ts`, `CODE_OF_CONDUCT.md`, `.github/workflows/ci.yml`, externalized main deps, license re-audit |
+
+### Honestly Documented Pending Enhancements (Future Releases)
+- True CMYK ICC RIP conversion inside Sharp (documented in UI; exports are sRGB / Display-P3 RGB).
+- Windowed/virtualized DOM list for 5,000+ simultaneous photo thumbnails (LRU canvas image cache cap of 320 decoded images is active).
+- Explicit multi-object group/ungroup UI drag tree in `LayersPanel` (element `groupId` field is persisted in schema v2 and PSD groups).
+- Full Photoshop Smart Object / Adjustment Layer / Layer Style native editing (currently reported cleanly with optional rasterized fallback).

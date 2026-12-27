@@ -13,7 +13,7 @@ export default defineConfig({
         vite: {
           build: {
             rollupOptions: {
-              external: ['sharp', 'node:sqlite', 'pdf-lib', 'zod'],
+              external: ['sharp', 'node:sqlite', 'pdf-lib', 'zod', 'jszip', 'ag-psd'],
             },
           },
         },
