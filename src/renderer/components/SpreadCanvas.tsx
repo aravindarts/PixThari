@@ -897,7 +897,15 @@ export function SpreadCanvas({
                 <KonvaText
                   width={w}
                   height={h}
-                  text={t.text}
+                  text={
+                    t.textTransform === 'uppercase'
+                      ? t.text.toUpperCase()
+                      : t.textTransform === 'lowercase'
+                      ? t.text.toLowerCase()
+                      : t.textTransform === 'capitalize'
+                      ? t.text.replace(/\b\w/g, (ch) => ch.toUpperCase())
+                      : t.text
+                  }
                   fontFamily={t.fontFamily}
                   fontSize={Math.max(4, t.fontSizeMm * scale)}
                   fontStyle={`${t.fontStyle === 'italic' ? 'italic ' : ''}${t.fontWeight === '700' || t.fontWeight === '600' ? 'bold' : 'normal'}`.trim()}
@@ -908,6 +916,12 @@ export function SpreadCanvas({
                   strokeWidth={t.strokeColor && t.strokeWidthMm ? t.strokeWidthMm * scale : 0}
                   letterSpacing={t.letterSpacing ? t.letterSpacing * scale * 0.25 : 0}
                   lineHeight={t.lineHeight ?? 1.25}
+                  shadowEnabled={Boolean(t.shadow?.enabled)}
+                  shadowColor={t.shadow?.color || '#000000'}
+                  shadowBlur={(t.shadow?.blurMm ?? 3) * scale}
+                  shadowOffsetX={(t.shadow?.offsetXMm ?? 0) * scale}
+                  shadowOffsetY={(t.shadow?.offsetYMm ?? 1.5) * scale}
+                  shadowOpacity={t.shadow?.opacity ?? 0.4}
                 />
                 {isSelected && (
                   <KonvaRect width={w} height={h} stroke="#6366f1" strokeWidth={1.5} dash={[4, 3]} listening={false} />

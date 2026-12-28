@@ -51,15 +51,160 @@ export interface SpreadQualityReport {
   renderedPhotos: number;
   missingPhotos: number;
   unusedFrames: number;
-  leftPageCoveragePct: number;
-  rightPageCoveragePct: number;
-  totalCoveragePct: number;
+  leftPageCoveragePct: number;   // Visible photographic coverage on left page
+  rightPageCoveragePct: number;  // Visible photographic coverage on right page
+  totalCoveragePct: number;      // Visible photographic coverage on full spread
+  frameCoveragePct: number;      // Raw outer frame bounds coverage (incl. mats/letterboxing)
+  leftFrameCoveragePct: number;
+  rightFrameCoveragePct: number;
+  decorativeCoveragePct: number; // Shapes & decorations coverage
   maxCropLoss: number;
   avgCropLoss: number;
   gutterCrossings: number;
   faceSafetyStatus: 'unverified_conservative';
   components: ScoreComponents;
   issues: QualityIssue[];
+}
+
+/** Exact visible photographic area ratio factor for an element's mask shape */
+export function getMaskVisibleAreaFactor(mask: FreePhotoElement['mask'], w: number, h: number, cornerRadiusMm = 0): number {
+  const m = mask || 'none';
+  if (w <= 0 || h <= 0) return 1;
+  if (m === 'circle') {
+    const r = Math.min(w, h) / 2;
+    return Math.min(1, (Math.PI * r * r) / (w * h));
+  }
+  if (m === 'ellipse') return Math.PI / 4;
+  if (m === 'diamond') return 0.5;
+  if (m === 'hexagon') return 0.75;
+  if (m === 'heart') return 0.6;
+  if (m === 'arch') {
+    const r = Math.min(w / 2, h * 0.55);
+    const rectArea = Math.max(0, (h - r) * w);
+    const semiArea = 0.5 * Math.PI * (w / 2) * r;
+    return Math.min(1, (rectArea + semiArea) / (w * h));
+  }
+  if (m === 'organic') return 0.76;
+  if (m === 'scalloped' || m === 'brush' || m === 'film-edge') return 0.91;
+  if (m === 'soft-edge' || m === 'feathered') return 0.78;
+  if (m === 'rounded' || cornerRadiusMm > 0) {
+    const r = Math.min(Math.min(w, h) / 2, m === 'rounded' ? Math.max(cornerRadiusMm, Math.min(w, h) * 0.08) : cornerRadiusMm);
+    return Math.max(0.5, 1 - ((4 - Math.PI) * r * r) / (w * h));
+  }
+  return 1;
+}
+
+/**
+ * Compute the inner visible photo rectangle (after borders, Polaroid chin, and Fit letterboxing)
+ * plus mask area factor so coverage reports never conflate frame bounds with visible photo area.
+ */
+export function computeVisiblePhotoRect(el: FreePhotoElement, photo: PhotoRecord): { rect: Rect; areaFactor: number } {
+  const b = Math.max(0, el.borderWidthMm || 0);
+  const chin = el.effect === 'polaroid' ? el.h * 0.14 : 0;
+  let ix = el.x + b;
+  let iy = el.y + b;
+  let iw = Math.max(0.1, el.w - b * 2);
+  let ih = Math.max(0.1, el.h - b * 2 - chin);
+
+  if (el.fitMode === 'fit' && photo.aspectRatio > 0) {
+    const frameAspect = iw / ih;
+    if (photo.aspectRatio > frameAspect) {
+      const fittedH = iw / photo.aspectRatio;
+      iy += (ih - fittedH) / 2;
+      ih = fittedH;
+    } else if (photo.aspectRatio < frameAspect) {
+      const fittedW = ih * photo.aspectRatio;
+      ix += (iw - fittedW) / 2;
+      iw = fittedW;
+    }
+  }
+
+  const areaFactor = getMaskVisibleAreaFactor(el.mask, iw, ih, el.cornerRadiusMm || 0);
+  return { rect: { x: ix, y: iy, w: iw, h: ih }, areaFactor };
+}
+
+/** Axis-aligned rotated bounding check for accurate gutter/bounds detection */
+export function getRotatedElementBounds(el: Rect & { rotation?: number }): Rect {
+  const deg = el.rotation || 0;
+  if (Math.abs(deg) < 0.01) return { x: el.x, y: el.y, w: el.w, h: el.h };
+  const rad = (deg * Math.PI) / 180;
+  const c = Math.abs(Math.cos(rad));
+  const s = Math.abs(Math.sin(rad));
+  const bw = el.w * c + el.h * s;
+  const bh = el.w * s + el.h * c;
+  const cx = el.x + el.w / 2;
+  const cy = el.y + el.h / 2;
+  return { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
+}
+
+function rectOverlapArea(a: Rect, b: Rect): number {
+  const ox = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const oy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  return ox * oy;
+}
+
+/**
+ * Intelligent gutter-safe insertion placement for text, shapes, and decorations.
+ * - Strictly keeps elements inside the active page bounds and clear of the center gutter crease.
+ * - Evaluates candidate negative-space slots and picks the lowest overlap with existing elements.
+ */
+export function findSafeInsertionRect(
+  config: ProjectConfig,
+  existing: Rect[],
+  desiredW: number,
+  desiredH: number,
+  opts: { page?: 'left' | 'right'; preferV?: 'top' | 'bottom' | 'center' } = {}
+): Rect {
+  const tw = config.trimWidthMm;
+  const th = config.trimHeightMm;
+  const halfW = tw / 2;
+  const gHalf = (config.gutterWidthMm || 0) / 2;
+  const safeM = Math.max(8, config.safeMarginMm || 12);
+  const page = opts.page || 'left';
+
+  const minX = page === 'left' ? safeM : halfW + gHalf + 4;
+  const maxX = page === 'left' ? halfW - gHalf - 4 : tw - safeM;
+  const pageW = Math.max(20, maxX - minX);
+  const w = Math.min(desiredW, pageW);
+  const h = Math.min(desiredH, Math.max(12, th - safeM * 2));
+
+  const xLeft = minX;
+  const xCenter = minX + (pageW - w) / 2;
+  const xRight = maxX - w;
+  const yTop = safeM;
+  const yMid = Math.max(safeM, (th - h) / 2);
+  const yBot = Math.max(safeM, th - h - safeM);
+
+  const yOrder =
+    opts.preferV === 'top'
+      ? [yTop, yBot, yMid]
+      : opts.preferV === 'center'
+      ? [yMid, yBot, yTop]
+      : [yBot, yTop, yMid];
+
+  const candidates: Rect[] = [];
+  for (const y of yOrder) {
+    candidates.push({ x: xCenter, y, w, h });
+    candidates.push({ x: xLeft, y, w, h });
+    candidates.push({ x: xRight, y, w, h });
+  }
+
+  let best = candidates[0];
+  let bestOverlap = Infinity;
+  for (const c of candidates) {
+    const overlap = existing.reduce((sum, ex) => sum + rectOverlapArea(c, ex), 0);
+    if (overlap < bestOverlap) {
+      bestOverlap = overlap;
+      best = c;
+      if (overlap === 0) break;
+    }
+  }
+  return {
+    x: Number(best.x.toFixed(2)),
+    y: Number(best.y.toFixed(2)),
+    w: Number(best.w.toFixed(2)),
+    h: Number(best.h.toFixed(2)),
+  };
 }
 
 /** Exact union area ratio of clipped rectangles inside a container region (no double-counting overlaps!) */
@@ -148,6 +293,7 @@ export function analyzeSpreadQuality(
   const issues: QualityIssue[] = [];
 
   const validRects: Rect[] = [];
+  const visiblePhotoEntries: Array<{ rect: Rect; areaFactor: number }> = [];
   let assignedPhotos = 0;
   let renderedPhotos = 0;
   let missingPhotos = 0;
@@ -186,7 +332,9 @@ export function analyzeSpreadQuality(
     }
 
     renderedPhotos += 1;
+    const rotBounds = getRotatedElementBounds(el);
     validRects.push({ x: el.x, y: el.y, w: el.w, h: el.h });
+    visiblePhotoEntries.push(computeVisiblePhotoRect(el, p));
 
     // Stretch detection
     if (el.fitMode === 'stretch') {
@@ -226,8 +374,8 @@ export function analyzeSpreadQuality(
       });
     }
 
-    // Gutter crossing detection (applies to 1-photo AND multi-photo spreads!)
-    const crossesGutter = el.x < halfW + gHalf && el.x + el.w > halfW - gHalf;
+    // Gutter crossing detection on actual rotated geometry (applies to 1-photo AND multi-photo spreads!)
+    const crossesGutter = rotBounds.x < halfW + gHalf && rotBounds.x + rotBounds.w > halfW - gHalf;
     if (crossesGutter) {
       gutterCrossings += 1;
       const isSafePanoramic = intent === 'panoramic-hero' && p.aspectRatio >= 1.55 && el.w >= tw * 0.65;
@@ -267,9 +415,25 @@ export function analyzeSpreadQuality(
     }
   }
 
-  const leftPct = computeUnionCoveragePct(validRects, { x: 0, y: 0, w: halfW, h: th });
-  const rightPct = computeUnionCoveragePct(validRects, { x: halfW, y: 0, w: halfW, h: th });
-  const totalPct = computeUnionCoveragePct(validRects, { x: 0, y: 0, w: tw, h: th });
+  const leftFramePct = computeUnionCoveragePct(validRects, { x: 0, y: 0, w: halfW, h: th });
+  const rightFramePct = computeUnionCoveragePct(validRects, { x: halfW, y: 0, w: halfW, h: th });
+  const totalFramePct = computeUnionCoveragePct(validRects, { x: 0, y: 0, w: tw, h: th });
+
+  // Visible photographic area accounts for borders, Polaroid chins, Fit letterboxing, and mask apertures
+  const visibleRects = visiblePhotoEntries.map((e) => e.rect);
+  const weightedFactor =
+    visiblePhotoEntries.length > 0
+      ? visiblePhotoEntries.reduce((s, e) => s + e.areaFactor * (e.rect.w * e.rect.h), 0) /
+        Math.max(0.01, visiblePhotoEntries.reduce((s, e) => s + e.rect.w * e.rect.h, 0))
+      : 1;
+  const leftPct = Number((computeUnionCoveragePct(visibleRects, { x: 0, y: 0, w: halfW, h: th }) * weightedFactor).toFixed(1));
+  const rightPct = Number((computeUnionCoveragePct(visibleRects, { x: halfW, y: 0, w: halfW, h: th }) * weightedFactor).toFixed(1));
+  const totalPct = Number((computeUnionCoveragePct(visibleRects, { x: 0, y: 0, w: tw, h: th }) * weightedFactor).toFixed(1));
+  const decoRects: Rect[] = [
+    ...resolved.shapes.filter((s) => s.visible !== false).map((s) => getRotatedElementBounds(s)),
+    ...resolved.decorations.filter((d) => d.visible !== false).map((d) => getRotatedElementBounds(d)),
+  ];
+  const decorativeCoveragePct = computeUnionCoveragePct(decoRects, { x: 0, y: 0, w: tw, h: th });
 
   // Unintended empty page detection (only excused for blank spacers OR explicitly approved single-sided intent)
   const allowSingleSided =
@@ -355,6 +519,10 @@ export function analyzeSpreadQuality(
     leftPageCoveragePct: leftPct,
     rightPageCoveragePct: rightPct,
     totalCoveragePct: totalPct,
+    frameCoveragePct: totalFramePct,
+    leftFrameCoveragePct: leftFramePct,
+    rightFrameCoveragePct: rightFramePct,
+    decorativeCoveragePct,
     maxCropLoss,
     avgCropLoss,
     gutterCrossings,

@@ -209,7 +209,16 @@ function escapeXml(str: string): string {
 function buildTextSvg(el: TextElement, wPx: number, hPx: number, pxPerMm: number): Buffer {
   const fontPx = Math.max(8, el.fontSizeMm * pxPerMm);
   const lineH = fontPx * (el.lineHeight ?? 1.28);
-  const lines = String(el.text || '').split('\n');
+  const rawText = String(el.text || '');
+  const transformed =
+    el.textTransform === 'uppercase'
+      ? rawText.toUpperCase()
+      : el.textTransform === 'lowercase'
+      ? rawText.toLowerCase()
+      : el.textTransform === 'capitalize'
+      ? rawText.replace(/\b\w/g, (ch) => ch.toUpperCase())
+      : rawText;
+  const lines = transformed.split('\n');
   const anchor = el.align === 'left' ? 'start' : el.align === 'right' ? 'end' : 'middle';
   const xPos = el.align === 'left' ? 0 : el.align === 'right' ? wPx : wPx / 2;
   const startY = hPx / 2 - (lines.length * lineH) / 2 + fontPx * 0.85;
@@ -218,11 +227,17 @@ function buildTextSvg(el: TextElement, wPx: number, hPx: number, pxPerMm: number
     .map((line, i) => `<tspan x="${xPos.toFixed(1)}" y="${(startY + i * lineH).toFixed(1)}">${escapeXml(line)}</tspan>`)
     .join('');
 
+  const op = Math.max(0, Math.min(1, el.opacity ?? 1));
   const lsAttr = el.letterSpacing ? ` letter-spacing="${(el.letterSpacing * pxPerMm * 0.25).toFixed(1)}"` : '';
   const styleAttr = el.fontStyle === 'italic' ? ' font-style="italic"' : '';
   const strokeAttr = el.strokeColor && el.strokeWidthMm ? ` stroke="${escapeXml(el.strokeColor)}" stroke-width="${(el.strokeWidthMm * pxPerMm).toFixed(1)}" paint-order="stroke"` : '';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${wPx}" height="${hPx}">
-    <text font-family="${escapeXml(el.fontFamily)}" font-size="${fontPx.toFixed(1)}" font-weight="${escapeXml(el.fontWeight || '400')}"${styleAttr}${lsAttr}${strokeAttr} fill="${escapeXml(el.color)}" text-anchor="${anchor}">${tspans}</text>
+  const hasShadow = Boolean(el.shadow?.enabled);
+  const filterDef = hasShadow
+    ? `<defs><filter id="tsh" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="${((el.shadow!.offsetXMm || 0) * pxPerMm).toFixed(1)}" dy="${((el.shadow!.offsetYMm || 1.5) * pxPerMm).toFixed(1)}" stdDeviation="${Math.max(0.5, (el.shadow!.blurMm || 3) * pxPerMm * 0.5).toFixed(1)}" flood-color="${escapeXml(el.shadow!.color || '#000000')}" flood-opacity="${Math.max(0, Math.min(1, el.shadow!.opacity ?? 0.4)).toFixed(2)}"/></filter></defs>`
+    : '';
+  const filterAttr = hasShadow ? ' filter="url(#tsh)"' : '';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${wPx}" height="${hPx}" opacity="${op.toFixed(3)}">${filterDef}
+    <text font-family="${escapeXml(el.fontFamily)}" font-size="${fontPx.toFixed(1)}" font-weight="${escapeXml(el.fontWeight || '400')}"${styleAttr}${lsAttr}${strokeAttr}${filterAttr} fill="${escapeXml(el.color)}" text-anchor="${anchor}">${tspans}</text>
   </svg>`;
   return Buffer.from(svg);
 }
@@ -481,7 +496,7 @@ export async function renderSpreadHighRes(
     composites.push({ input: bgImg, left: 0, top: 0 });
   }
 
-  // Photos (respecting visibility)
+  // Photos (respecting visibility, centered rotation & rotated drop shadows matching Konva!)
   for (const el of resolved.photos) {
     if (el.visible === false || !el.photoId) continue;
     const p = photosById.get(el.photoId);
@@ -491,8 +506,10 @@ export async function renderSpreadHighRes(
     const hPx = Math.max(1, Math.round(el.h * pxPerMm));
     const left = Math.round((el.x + bleed) * pxPerMm);
     const top = Math.round((el.y + bleed) * pxPerMm);
+    const cx = left + wPx / 2;
+    const cy = top + hPx / 2;
 
-    // Optional soft drop shadow
+    // Optional soft drop shadow (rotated around identical center so rotated Polaroids/prints match Konva!)
     if (el.shadow?.enabled) {
       const blurPx = Math.max(1, Math.round((el.shadow.blurMm || 6) * pxPerMm));
       const ox = Math.round((el.shadow.offsetXMm || 0) * pxPerMm);
@@ -502,15 +519,31 @@ export async function renderSpreadHighRes(
           <rect x="${blurPx * 2}" y="${blurPx * 2}" width="${wPx}" height="${hPx}" rx="${Math.round((el.cornerRadiusMm || 0) * pxPerMm)}" fill="${escapeXml(el.shadow.color || '#000000')}" opacity="${Math.max(0, Math.min(1, el.shadow.opacity ?? 0.35)).toFixed(2)}"/>
         </svg>`
       );
-      const shBuf = await sharp(shSvg).blur(Math.max(0.5, blurPx * 0.6)).png().toBuffer();
-      composites.push({ input: shBuf, left: left - blurPx * 2 + ox, top: top - blurPx * 2 + oy });
+      let shPipe = sharp(shSvg).blur(Math.max(0.5, blurPx * 0.6));
+      if (el.rotation) shPipe = shPipe.rotate(el.rotation, { background: { r: 0, g: 0, b: 0, alpha: 0 } });
+      const shRes = await shPipe.png().toBuffer({ resolveWithObject: true });
+      composites.push({
+        input: shRes.data,
+        left: Math.round(cx + ox - shRes.info.width / 2),
+        top: Math.round(cy + oy - shRes.info.height / 2),
+      });
     }
 
     const imgBuf = await applyPhotoElementTransform(el, p, wPx, hPx, pxPerMm);
-    composites.push({ input: imgBuf, left, top, blend: mapBlendMode(el.blendMode) });
+    if (el.rotation) {
+      const imgMeta = await sharp(imgBuf).metadata();
+      composites.push({
+        input: imgBuf,
+        left: Math.round(cx - (imgMeta.width || wPx) / 2),
+        top: Math.round(cy - (imgMeta.height || hPx) / 2),
+        blend: mapBlendMode(el.blendMode),
+      });
+    } else {
+      composites.push({ input: imgBuf, left, top, blend: mapBlendMode(el.blendMode) });
+    }
   }
 
-  // Shapes
+  // Shapes (centered rotation)
   for (const sh of resolved.shapes) {
     if (sh.visible === false) continue;
     const wPx = Math.max(1, Math.round(sh.w * pxPerMm));
@@ -519,12 +552,19 @@ export async function renderSpreadHighRes(
     const top = Math.round((sh.y + bleed) * pxPerMm);
     let buf = buildShapeSvg(sh, wPx, hPx, pxPerMm);
     if (sh.rotation) {
-      buf = await sharp(buf).rotate(sh.rotation, { background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+      const rotRes = await sharp(buf).rotate(sh.rotation, { background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer({ resolveWithObject: true });
+      composites.push({
+        input: rotRes.data,
+        left: Math.round(left + wPx / 2 - rotRes.info.width / 2),
+        top: Math.round(top + hPx / 2 - rotRes.info.height / 2),
+        blend: mapBlendMode(sh.blendMode),
+      });
+    } else {
+      composites.push({ input: buf, left, top, blend: mapBlendMode(sh.blendMode) });
     }
-    composites.push({ input: buf, left, top, blend: mapBlendMode(sh.blendMode) });
   }
 
-  // Decorations
+  // Decorations (centered rotation)
   for (const dec of resolved.decorations as DecorationElement[]) {
     if (dec.visible === false) continue;
     const wPx = Math.max(1, Math.round(dec.w * pxPerMm));
@@ -543,10 +583,16 @@ export async function renderSpreadHighRes(
     if (dec.flipX) pipe = pipe.flop();
     if (dec.flipY) pipe = pipe.flip();
     if (dec.rotation) pipe = pipe.rotate(dec.rotation, { background: { r: 0, g: 0, b: 0, alpha: 0 } });
-    composites.push({ input: await pipe.png().toBuffer(), left, top, blend: mapBlendMode(dec.blendMode) });
+    const decRes = await pipe.png().toBuffer({ resolveWithObject: true });
+    composites.push({
+      input: decRes.data,
+      left: Math.round(left + wPx / 2 - decRes.info.width / 2),
+      top: Math.round(top + hPx / 2 - decRes.info.height / 2),
+      blend: mapBlendMode(dec.blendMode),
+    });
   }
 
-  // Text overlays
+  // Text overlays (centered rotation, opacity, shadow & transform parity!)
   for (const txt of resolved.texts) {
     if (txt.visible === false) continue;
     const wPx = Math.max(1, Math.round(txt.w * pxPerMm));
@@ -554,7 +600,17 @@ export async function renderSpreadHighRes(
     const left = Math.round((txt.x + bleed) * pxPerMm);
     const top = Math.round((txt.y + bleed) * pxPerMm);
     const svg = buildTextSvg(txt, wPx, hPx, pxPerMm);
-    composites.push({ input: svg, left, top, blend: mapBlendMode(txt.blendMode) });
+    if (txt.rotation) {
+      const rotRes = await sharp(svg).rotate(txt.rotation, { background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer({ resolveWithObject: true });
+      composites.push({
+        input: rotRes.data,
+        left: Math.round(left + wPx / 2 - rotRes.info.width / 2),
+        top: Math.round(top + hPx / 2 - rotRes.info.height / 2),
+        blend: mapBlendMode(txt.blendMode),
+      });
+    } else {
+      composites.push({ input: svg, left, top, blend: mapBlendMode(txt.blendMode) });
+    }
   }
 
   const outBuf = await sharp({

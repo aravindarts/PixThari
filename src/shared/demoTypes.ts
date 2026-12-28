@@ -40,12 +40,32 @@ export interface DemoManifest {
   collections: DemoCollectionManifest[];
 }
 
+export interface DemoPhotoProvenance {
+  assetId: string;
+  cacheKey: string;
+  title: string;
+  sourceUrl: string;
+  originalUrl: string;
+  photographer: string;
+  license: string;
+  licenseUrl: string;
+  attribution: string;
+  sha1: string | null;
+  sha256: string;
+  manifestVersion: number;
+  verified: boolean;
+  verifiedAt: string;
+  fileSizeBytes: number;
+}
+
 export interface DemoCollectionStatus {
   id: string;
   cachedCount: number;
   totalCount: number;
   cachedBytes: number;
   isCached: boolean;
+  unverifiedCount?: number;
+  mismatchCount?: number;
 }
 
 export interface DemoProgressEvent {

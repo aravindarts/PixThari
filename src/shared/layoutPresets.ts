@@ -111,12 +111,14 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
   make('2-editorial-frame', 'Dual Framed Pair', 'symmetrical', [f(0.04, 0.08, 0.42, 0.84), f(0.54, 0.08, 0.42, 0.84)]),
 
   // ─── 3 Photos (12 — includes 4 strict gutter-safe compositions!) ─────────
-  make('3-page-split-1-2', 'Left Hero + Right Pair (Safe)', 'hero', [f(0, 0, 0.48, 1), f(0.52, 0, 0.48, 0.5), f(0.52, 0.5, 0.48, 0.5)], WIDE),
-  make('3-page-split-2-1', 'Left Pair + Right Hero (Safe)', 'hero', [f(0, 0, 0.48, 0.5), f(0, 0.5, 0.48, 0.5), f(0.52, 0, 0.48, 1)], WIDE),
+  make('3-page-split-1-2', 'Left Hero + Right Pair (Safe)', 'hero', [f(0, 0, 0.48, 1), f(0.52, 0.08, 0.24, 0.84), f(0.76, 0.08, 0.24, 0.84)], WIDE),
+  make('3-page-split-2-1', 'Left Pair + Right Hero (Safe)', 'hero', [f(0, 0.08, 0.24, 0.84), f(0.24, 0.08, 0.24, 0.84), f(0.52, 0, 0.48, 1)], WIDE),
   make('3-page-split-1-2-cols', 'Left Hero + Right Cols (Safe)', 'editorial', [f(0, 0, 0.48, 1), f(0.52, 0, 0.24, 1), f(0.76, 0, 0.24, 1)], WIDE),
   make('3-page-split-2-1-cols', 'Left Cols + Right Hero (Safe)', 'editorial', [f(0, 0, 0.24, 1), f(0.24, 0, 0.24, 1), f(0.52, 0, 0.48, 1)], WIDE),
   make('3-page-asym-safe', 'Asymmetric Safe Trio', 'asymmetrical', [f(0.03, 0.07, 0.43, 0.86), f(0.52, 0, 0.26, 1), f(0.78, 0.14, 0.22, 0.72)], WIDE),
   make('3-page-asym-safe-right', 'Asymmetric Safe Trio (R)', 'asymmetrical', [f(0, 0.14, 0.22, 0.72), f(0.22, 0, 0.26, 1), f(0.54, 0.07, 0.43, 0.86)], WIDE),
+  make('3-page-mosaic-safe', 'Staggered Safe Mosaic Trio', 'mosaic', [f(0, 0.04, 0.46, 0.92), f(0.52, 0.0, 0.23, 0.80), f(0.77, 0.20, 0.23, 0.80)], WIDE),
+  make('3-page-sym-safe', 'Framed Safe Trio', 'symmetrical', [f(0.02, 0.06, 0.44, 0.88), f(0.52, 0.06, 0.23, 0.88), f(0.77, 0.06, 0.21, 0.88)], WIDE),
   make('3-hero-left', 'Hero Left + Stack', 'hero', sideHero('left', 0.6, 1, 2), ['square', 'portrait']),
   make('3-hero-right', 'Hero Right + Stack', 'hero', sideHero('right', 0.6, 1, 2), ['square', 'portrait']),
   make('3-triptych', 'Classic Triptych', 'symmetrical', grid(3, 1)),
@@ -194,6 +196,10 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
 
   // ─── 7 Photos (6) ─────────────────────────────────────────────────────────
   make('7-hero-left-3x2', 'Hero Left + 3×2 Grid', 'hero', sideHero('left', 0.42, 3, 2)),
+  make('7-page-split-3-4', 'Page Split 3 + 4 (Safe)', 'editorial', [
+    f(0, 0, 0.24, 1), f(0.24, 0, 0.24, 0.5), f(0.24, 0.5, 0.24, 0.5),
+    f(0.52, 0, 0.24, 0.5), f(0.76, 0, 0.24, 0.5), f(0.52, 0.5, 0.24, 0.5), f(0.76, 0.5, 0.24, 0.5),
+  ], WIDE),
   make('7-hero-right-3x2', 'Hero Right + 3×2 Grid', 'hero', sideHero('right', 0.42, 3, 2)),
   make('7-3-top-4-bot', '3 Top + 4 Bottom', 'symmetrical', rowBands([{ cols: 3, weight: 1.2 }, { cols: 4, weight: 1 }])),
   make('7-4-top-3-bot', '4 Top + 3 Bottom', 'symmetrical', rowBands([{ cols: 4, weight: 1 }, { cols: 3, weight: 1.2 }])),
@@ -212,8 +218,16 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
   ], WIDE),
   make('8-story-2-3-3', 'Editorial 2 + 3 + 3 (8)', 'mosaic', rowBands([{ cols: 2, weight: 1.2 }, { cols: 3 }, { cols: 3 }])),
   make('9-grid-3x3', 'Square 3×3 Mosaic (9)', 'mosaic', grid(3, 3)),
+  make('9-page-split-4-5', 'Page Split 4 + 5 (Safe)', 'mosaic', [
+    f(0, 0, 0.24, 0.5), f(0.24, 0, 0.24, 0.5), f(0, 0.5, 0.24, 0.5), f(0.24, 0.5, 0.24, 0.5),
+    f(0.52, 0, 0.24, 1), f(0.76, 0, 0.12, 0.5), f(0.88, 0, 0.12, 0.5), f(0.76, 0.5, 0.12, 0.5), f(0.88, 0.5, 0.12, 0.5),
+  ], WIDE),
   make('9-hero-left-8', 'Hero Left + 4×2 Grid (9)', 'hero', sideHero('left', 0.36, 4, 2)),
   make('10-grid-5x2', 'Panorama 5×2 Strip (10)', 'panoramic', grid(5, 2), WIDE),
+  make('10-page-split-5-5', 'Page Split 5 + 5 (Safe)', 'symmetrical', [
+    f(0, 0, 0.24, 0.5), f(0.24, 0, 0.24, 0.5), f(0, 0.5, 0.16, 0.5), f(0.16, 0.5, 0.16, 0.5), f(0.32, 0.5, 0.16, 0.5),
+    f(0.52, 0, 0.24, 0.5), f(0.76, 0, 0.24, 0.5), f(0.52, 0.5, 0.16, 0.5), f(0.68, 0.5, 0.16, 0.5), f(0.84, 0.5, 0.16, 0.5),
+  ], WIDE),
   make('10-story-2-4-4', 'Editorial 2 + 4 + 4 (10)', 'editorial', rowBands([{ cols: 2, weight: 1.25 }, { cols: 4 }, { cols: 4 }])),
   make('11-hero-left-10', 'Hero Left + 5×2 Grid (11)', 'hero', sideHero('left', 0.32, 5, 2), WIDE),
   make('11-story-3-4-4', 'Editorial 3 + 4 + 4 (11)', 'editorial', rowBands([{ cols: 3, weight: 1.2 }, { cols: 4 }, { cols: 4 }])),

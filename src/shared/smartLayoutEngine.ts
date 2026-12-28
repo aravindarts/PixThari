@@ -19,6 +19,7 @@ export interface SmartLayoutOptions {
   gutterSafe?: boolean;
   fullBleedHero?: boolean;
   recentPresetIds?: string[]; // avoids repeating identical layouts across consecutive spreads
+  recentCategories?: PresetCategory[]; // avoids repeating identical composition families
   marginMm?: number;
   gapMm?: number;
   heroPhotoIds?: string[];
@@ -34,6 +35,8 @@ export interface SmartLayoutCandidate {
   orderedPhotos: PhotoRecord[];
   framesMm: Rect[];
   elements: FreePhotoElement[];
+  constraintsSatisfied: boolean;
+  conflictReason?: string;
 }
 
 /** Compute relative area lost to cover-cropping when placing photo aspect inside frame aspect */
@@ -132,9 +135,13 @@ export function rankSmartLayouts(
   const gutterSafe = opts.gutterSafe ?? true;
   const heroSet = new Set(opts.heroPhotoIds || []);
   const recentSet = new Set((opts.recentPresetIds || []).slice(-4));
+  const recentCats = opts.recentCategories || [];
+  const lastTwoCats = recentCats.slice(-2);
+  const usedCatCounts = new Map<PresetCategory, number>();
+  for (const c of recentCats) usedCatCounts.set(c, (usedCatCounts.get(c) || 0) + 1);
 
   const { margin, gap } = densitySpacing(config, density, opts.marginMm, opts.gapMm);
-  const fullBleed = opts.fullBleedHero && count === 1;
+  const fullBleed = opts.fullBleedHero && count === 1 && !gutterSafe;
   const container: Rect = fullBleed
     ? { x: 0, y: 0, w: config.trimWidthMm, h: config.trimHeightMm }
     : { x: margin, y: margin, w: Math.max(20, config.trimWidthMm - margin * 2), h: Math.max(20, config.trimHeightMm - margin * 2) };
@@ -144,12 +151,50 @@ export function rankSmartLayouts(
   const halfW = config.trimWidthMm / 2;
   const gHalf = (config.gutterWidthMm || 0) / 2;
 
+  /**
+   * Ensure page-split frames clear the physical gutter safely even on narrow spreads
+   * (e.g. 24×8 in) or generous gutter widths (e.g. 20 mm).
+   */
+  const enforceStrictPageBounds = (frames: Rect[]): { frames: Rect[]; crossed: boolean } => {
+    if (!gutterSafe) return { frames, crossed: false };
+    const safeGap = Math.max(1, gHalf + 1);
+    const out: Rect[] = [];
+    let crossed = false;
+    for (const fr of frames) {
+      const cx = fr.x + fr.w / 2;
+      const onLeft = cx < halfW;
+      const touchesGutter = fr.x < halfW + gHalf && fr.x + fr.w > halfW - gHalf;
+      if (!touchesGutter) {
+        out.push(fr);
+        continue;
+      }
+      // Only nudge single-sided frames whose center is decisively inside one page (never split panoramic spans)
+      const ratioOver = onLeft
+        ? (fr.x + fr.w - (halfW - gHalf)) / Math.max(1, fr.w)
+        : ((halfW + gHalf) - fr.x) / Math.max(1, fr.w);
+      if (ratioOver <= 0.14 && fr.w < config.trimWidthMm * 0.54) {
+        if (onLeft) {
+          const nw = Math.max(8, halfW - safeGap - fr.x);
+          out.push({ ...fr, w: Number(nw.toFixed(2)) });
+        } else {
+          const nx = halfW + safeGap;
+          const nw = Math.max(8, fr.x + fr.w - nx);
+          out.push({ ...fr, x: Number(nx.toFixed(2)), w: Number(nw.toFixed(2)) });
+        }
+      } else {
+        crossed = true;
+        out.push(fr);
+      }
+    }
+    return { frames: out, crossed };
+  };
+
   // ─── Strict Hard-Constraint Filtering BEFORE aesthetic ranking ────────────
-  // 1. Exclude intentional single-sided presets from ordinary automatic spreads
-  // 2. When gutterSafe (Strict Page 1/2) is enabled, exclude ALL presets with frames crossing 0.50 for multi-photo spreads!
+  // 1. Exclude intentional single-sided presets from ordinary multi-photo spreads
+  // 2. When gutterSafe (Strict Page 1/2) is enabled, exclude ALL presets with frames crossing the center gutter!
   const hasFrameCrossingCenter = (p: LayoutPreset) => {
-    const testFrames = computePresetFramesMm(p, container, fullBleed ? 0 : gap);
-    return testFrames.some((fr) => fr.x < halfW + gHalf && fr.x + fr.w > halfW - gHalf);
+    const raw = computePresetFramesMm(p, container, fullBleed ? 0 : gap);
+    return enforceStrictPageBounds(raw).crossed;
   };
 
   const compatiblePool = allPresets
@@ -158,9 +203,14 @@ export function rankSmartLayouts(
   const strictSafeExact = gutterSafe && count > 1
     ? compatiblePool.filter((p) => p.photoCount === count && !hasFrameCrossingCenter(p))
     : [];
+  const strictSafeAny = gutterSafe && count > 1 && !strictSafeExact.length
+    ? allPresets.filter((p) => !p.intentionalSingleSided && p.photoCount === count && !hasFrameCrossingCenter(p))
+    : [];
   const exactPool = compatiblePool.filter((p) => p.photoCount === count);
   const pool = strictSafeExact.length
     ? strictSafeExact
+    : strictSafeAny.length
+    ? strictSafeAny
     : exactPool.length
     ? exactPool
     : allPresets.filter((p) => !p.intentionalSingleSided && p.photoCount === count).length
@@ -168,7 +218,8 @@ export function rankSmartLayouts(
     : allPresets.filter((p) => p.photoCount >= count).slice(0, 8);
 
   const candidates: SmartLayoutCandidate[] = pool.map((preset) => {
-    const framesMm = computePresetFramesMm(preset, container, fullBleed ? 0 : gap);
+    const rawFrames = computePresetFramesMm(preset, container, fullBleed ? 0 : gap);
+    const { frames: framesMm } = enforceStrictPageBounds(rawFrames);
     const ordered = assignPhotosToFrames(photos, framesMm, heroSet);
 
     let cropSum = 0;
@@ -190,7 +241,12 @@ export function rankSmartLayouts(
       // Check gutter crossing for BOTH 1-photo AND multi-photo spreads!
       if (fr.x < halfW + gHalf && fr.x + fr.w > halfW - gHalf) {
         gutterCrossings += 1;
-        const safePanoHero = count === 1 && Boolean(preset.allowGutterCross) && p.aspectRatio >= 1.55 && fr.w >= config.trimWidthMm * 0.68;
+        const safePanoHero =
+          !gutterSafe &&
+          count === 1 &&
+          Boolean(preset.allowGutterCross) &&
+          p.aspectRatio >= 1.55 &&
+          fr.w >= config.trimWidthMm * 0.68;
         if (!safePanoHero) unsafeGutterCrossings += 1;
       }
 
@@ -204,7 +260,7 @@ export function rankSmartLayouts(
     // Check left/right balance to prevent accidentally empty pages
     const hasLeft = framesMm.some((fr) => fr.x < halfW - 2);
     const hasRight = framesMm.some((fr) => fr.x + fr.w > halfW + 2);
-    const hasEmptySide = !hasLeft || !hasRight;
+    const hasEmptySide = count > 1 && (!hasLeft || !hasRight);
 
     let score = 70;
     score += fillRatio * 24;
@@ -217,8 +273,17 @@ export function rankSmartLayouts(
     // Hard validity cap: critical failures can never beat valid candidates
     const hasCritical = hasEmptySide || maxCrop > 0.56 || (gutterSafe && unsafeGutterCrossings > 0);
     if (hasCritical) score = Math.min(score, 49);
-    // Apply diversity penalty after cap so even fallback candidates alternate cleanly
+
+    // Diversity balancing: avoid repeats and reward under-used composition families across the album
     if (recentSet.has(preset.id)) score -= 32;
+    if (lastTwoCats.length >= 2 && lastTwoCats[0] === preset.category && lastTwoCats[1] === preset.category) {
+      score -= 26;
+    } else if (lastTwoCats.length >= 1 && lastTwoCats[lastTwoCats.length - 1] === preset.category) {
+      score -= 10;
+    }
+    const famUses = usedCatCounts.get(preset.category) || 0;
+    if (recentCats.length > 0 && famUses === 0) score += 8;
+    else score -= famUses * 2.5;
 
     const elements: FreePhotoElement[] = framesMm.map((fr, i) => {
       const p = ordered[i];
@@ -249,6 +314,11 @@ export function rankSmartLayouts(
       };
     });
 
+    const conflictReasons: string[] = [];
+    if (gutterSafe && unsafeGutterCrossings > 0) conflictReasons.push(`${unsafeGutterCrossings} frame(s) cross the center gutter`);
+    if (hasEmptySide) conflictReasons.push('leaves one page empty');
+    if (maxCrop > 0.56) conflictReasons.push(`max crop loss ${Math.round(maxCrop * 100)}% (auto-switched to Fit)`);
+
     return {
       preset,
       score: Number(Math.max(0, Math.min(100, score)).toFixed(1)),
@@ -258,10 +328,15 @@ export function rankSmartLayouts(
       orderedPhotos: ordered,
       framesMm,
       elements,
+      constraintsSatisfied: !hasCritical,
+      conflictReason: conflictReasons.length ? conflictReasons.join('; ') : undefined,
     };
   });
 
-  return candidates.sort((a, b) => b.score - a.score);
+  return candidates.sort((a, b) => {
+    if (a.constraintsSatisfied !== b.constraintsSatisfied) return a.constraintsSatisfied ? -1 : 1;
+    return b.score - a.score;
+  });
 }
 
 /** Pick the single best layout while preserving album-wide diversity */

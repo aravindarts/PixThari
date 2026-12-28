@@ -41,6 +41,7 @@ import {
 } from '../../shared/layoutEngine';
 import { LAYOUT_PRESETS, PRESET_TABS, computePresetFramesMm, createPresetFromFrames, getPresetById } from '../../shared/layoutPresets';
 import { selectBestSmartLayout, type LayoutDensity, type LayoutStylePreference } from '../../shared/smartLayoutEngine';
+import { findSafeInsertionRect } from '../../shared/layoutQuality';
 import { BUILTIN_THEMES, type AlbumTheme } from '../../shared/themes';
 import type { TypographyPreset } from '../../shared/typography';
 import { DECORATION_ASSETS } from '../../shared/decorations';
@@ -95,7 +96,10 @@ interface AlbumStoreState {
   demoModalMode: null | 'create' | 'import';
   psdReport: PsdImportReport | null;
   copiedStyle: SavedStylePayload | null;
-  saveStatus: 'saved' | 'saving';
+  saveStatus: 'saved' | 'saving' | 'failed';
+  lastSaveError: string | null;
+  lastSaveRevision: number;
+  retrySave: () => Promise<void>;
   workspaceOpen: boolean;
   previewOpen: boolean;
   presetsOpen: boolean;
@@ -201,7 +205,11 @@ interface AlbumStoreState {
   deleteSpread: (spreadId: string) => void;
   selectOrCreateVariant: (idx: number) => void;
   toggleSpreadLock: (spreadId: string) => void;
-  applyLayoutPreset: (preset: LayoutPreset, opts?: { silent?: boolean }) => void;
+  applyLayoutPreset: (
+    preset: LayoutPreset,
+    opts?: { silent?: boolean; preserveManualCrops?: boolean; assignmentSeed?: number; strictPage?: boolean }
+  ) => void;
+  deleteElementById: (elId: string) => void;
   cyclePreset: (delta: 1 | -1) => void;
   mirrorActiveLayout: (axis: 'horizontal' | 'vertical') => void;
   reflowActivePresetMarginsOrGap: () => void;
@@ -243,11 +251,47 @@ interface AlbumStoreState {
   exportPortableBackup: () => Promise<void>;
 }
 
-// Per-project bound debounced saves — switching or deleting project A can never overwrite or lose project B's pending writes
+// Per-project bound debounced + serialized save queue — switching or deleting project A can never overwrite or lose project B's pending writes
 const pendingSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingSaveSnapshots = new Map<string, { id: string; config: ProjectState['config']; chapters: ProjectState['chapters']; spreads: ProjectState['spreads'] }>();
+const inFlightSaveChains = new Map<string, Promise<void>>();
+const deletedProjectIds = new Set<string>();
 
-function flushPersistForProject(projectId: string | null | undefined): void {
+function dispatchSerializedSave(
+  snapshot: { id: string; config: ProjectState['config']; chapters: ProjectState['chapters']; spreads: ProjectState['spreads'] }
+): Promise<void> {
+  if (deletedProjectIds.has(snapshot.id)) return Promise.resolve();
+  const prevChain = inFlightSaveChains.get(snapshot.id) || Promise.resolve();
+  const nextChain = prevChain
+    .catch(() => { /* keep queue alive after previous failure */ })
+    .then(async () => {
+      if (deletedProjectIds.has(snapshot.id)) return;
+      const isCurrent = useAlbumStore.getState().project?.id === snapshot.id;
+      if (isCurrent) useAlbumStore.setState({ saveStatus: 'saving' });
+      try {
+        const res = await window.albumApi.saveState(snapshot.id, snapshot.config, snapshot.chapters, snapshot.spreads);
+        if (useAlbumStore.getState().project?.id === snapshot.id && !pendingSaveTimers.has(snapshot.id)) {
+          useAlbumStore.setState({
+            saveStatus: 'saved',
+            lastSaveError: null,
+            lastSaveRevision: res?.revision ?? useAlbumStore.getState().lastSaveRevision,
+          });
+        }
+      } catch (err) {
+        console.error('Persist failed for', snapshot.id, err);
+        if (useAlbumStore.getState().project?.id === snapshot.id) {
+          useAlbumStore.setState({ saveStatus: 'failed', lastSaveError: String((err as Error)?.message || err) });
+        }
+        throw err;
+      }
+    });
+  inFlightSaveChains.set(snapshot.id, nextChain);
+  return nextChain.finally(() => {
+    if (inFlightSaveChains.get(snapshot.id) === nextChain) inFlightSaveChains.delete(snapshot.id);
+  });
+}
+
+async function flushPersistForProject(projectId: string | null | undefined): Promise<void> {
   if (!projectId) return;
   const timer = pendingSaveTimers.get(projectId);
   if (timer) {
@@ -257,13 +301,14 @@ function flushPersistForProject(projectId: string | null | undefined): void {
   const snap = pendingSaveSnapshots.get(projectId);
   if (snap) {
     pendingSaveSnapshots.delete(projectId);
-    window.albumApi.saveState(snap.id, snap.config, snap.chapters, snap.spreads).catch((err) => {
-      console.error('Flush persist failed for', projectId, err);
-    });
+    await dispatchSerializedSave(snap).catch(() => { /* surfaced via saveStatus */ });
   }
+  const inflight = inFlightSaveChains.get(projectId);
+  if (inflight) await inflight.catch(() => { /* surfaced via saveStatus */ });
 }
 
 function cancelPersistForProject(projectId: string): void {
+  deletedProjectIds.add(projectId);
   const timer = pendingSaveTimers.get(projectId);
   if (timer) {
     clearTimeout(timer);
@@ -275,6 +320,7 @@ function cancelPersistForProject(projectId: string): void {
 function schedulePersist(project: ProjectState | null): void {
   if (!project) return;
   const pid = project.id;
+  deletedProjectIds.delete(pid);
   const prev = pendingSaveTimers.get(pid);
   if (prev) clearTimeout(prev);
   const snapshot = {
@@ -284,14 +330,16 @@ function schedulePersist(project: ProjectState | null): void {
     spreads: JSON.parse(JSON.stringify(project.spreads)),
   };
   pendingSaveSnapshots.set(pid, snapshot);
+  if (useAlbumStore.getState().project?.id === pid) {
+    useAlbumStore.setState({ saveStatus: 'saving' });
+  }
   pendingSaveTimers.set(
     pid,
     setTimeout(() => {
       pendingSaveTimers.delete(pid);
+      const latest = pendingSaveSnapshots.get(pid) || snapshot;
       pendingSaveSnapshots.delete(pid);
-      window.albumApi.saveState(snapshot.id, snapshot.config, snapshot.chapters, snapshot.spreads).catch((err) => {
-        console.error('Persist failed:', pid, err);
-      });
+      void dispatchSerializedSave(latest).catch(() => { /* surfaced via saveStatus */ });
     }, 160)
   );
 }
@@ -405,6 +453,15 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   psdReport: null,
   copiedStyle: null,
   saveStatus: 'saved',
+  lastSaveError: null,
+  lastSaveRevision: 0,
+  retrySave: async () => {
+    const p = get().project;
+    if (!p) return;
+    schedulePersist(p);
+    await flushPersistForProject(p.id);
+    if (get().saveStatus === 'saved') get().toast('Project saved safely', 'ok');
+  },
   workspaceOpen: false,
   previewOpen: false,
   presetsOpen: false,
@@ -547,13 +604,16 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   openProject: async (id) => {
-    flushPersistForProject(get().project?.id);
+    await flushPersistForProject(get().project?.id);
+    deletedProjectIds.delete(id);
     const proj = await window.albumApi.openProject(id);
     set({
       project: proj,
       activeSpreadId: proj.spreads[0]?.id ?? null,
       selectedElId: null,
       selectedPhotoId: null,
+      saveStatus: 'saved',
+      lastSaveError: null,
       undoStack: [],
       redoStack: [],
       view: proj.spreads.some((s) => getPlacedPhotoIds(s.variants[s.activeVariant] || s.variants[0]).length > 0) ? 'editor' : 'selection',
@@ -561,9 +621,11 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   closeProject: () => {
-    flushPersistForProject(get().project?.id);
-    set({ project: null, view: 'dashboard', activeSpreadId: null, selectedElId: null, selectedPhotoId: null });
-    get().loadProjects();
+    const curId = get().project?.id;
+    void flushPersistForProject(curId).finally(() => {
+      get().loadProjects();
+    });
+    set({ project: null, view: 'dashboard', activeSpreadId: null, selectedElId: null, selectedPhotoId: null, saveStatus: 'saved', lastSaveError: null });
   },
 
   deleteProject: async (id) => {
@@ -588,7 +650,15 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   renameProject: async (id, name) => {
-    await window.albumApi.renameProject(id, name);
+    const clean = name.trim();
+    if (!clean) return;
+    if (get().project?.id === id) {
+      await flushPersistForProject(id);
+      set((s) => ({
+        project: s.project ? { ...s.project, config: { ...s.project.config, name: clean } } : null,
+      }));
+    }
+    await window.albumApi.renameProject(id, clean);
     await get().loadProjects();
     get().toast('Project renamed', 'ok');
   },
@@ -818,6 +888,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       const evalBox = baseBoxes.full || baseBoxes.left!;
       let prevArch: string | null = null;
       const recentPresetIds: string[] = [];
+      const recentCategories: Array<import('../../shared/types').PresetCategory> = [];
 
       for (const ch of draft.chapters) {
         if (ch.isLocked) {
@@ -847,6 +918,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
               cropTolerance,
               gutterSafe: preventCreaseOverlap,
               recentPresetIds,
+              recentCategories,
               marginMm: theme?.marginMm,
               gapMm: theme?.gapMm,
               extraPresets: draft.customPresets || [],
@@ -880,6 +952,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
                 penalty: Number((pick.cropLossAvg * 25).toFixed(1)),
               };
               recentPresetIds.push(pick.preset.id);
+              recentCategories.push(pick.preset.category);
               newSpreads.push(sp);
               continue;
             }
@@ -1238,11 +1311,15 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     if (!sp || sp.isLocked) return;
     const pr = TEXT_PRESETS[presetKey];
     const id = makeId('txt');
+    const activePage = get().pageViewMode === 'right' ? 'right' : 'left';
     get().mutate(`Add ${pr.label}`, (draft) => {
       const target = draft.spreads.find((s) => s.id === sp.id)!;
       const tv = getActiveVariant(target)!;
-      const w = Math.min(draft.config.trimWidthMm * 0.44, 180);
+      const res = resolveVariantElements(draft.config, tv);
+      const existing = [...res.photos, ...res.texts, ...res.shapes, ...res.decorations];
+      const w = Math.min(draft.config.trimWidthMm * 0.4, 180);
       const h = pr.fontSizeMm * 2.5;
+      const pos = findSafeInsertionRect(draft.config, existing, w, h, { page: activePage, preferV: 'bottom' });
       const txt: TextElement = {
         id,
         kind: 'text',
@@ -1253,10 +1330,10 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         align: pr.align,
         color: pr.color,
         lineHeight: pr.lineHeight,
-        x: Number(((draft.config.trimWidthMm - w) / 2).toFixed(2)),
-        y: Number(((draft.config.trimHeightMm - h) / 2).toFixed(2)),
-        w: Number(w.toFixed(2)),
-        h: Number(h.toFixed(2)),
+        x: pos.x,
+        y: pos.y,
+        w: pos.w,
+        h: pos.h,
         rotation: 0,
       };
       tv.elements.push(txt);
@@ -1328,20 +1405,34 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       const target = draft.spreads.find((s) => s.id === sp.id)!;
       if (target.kind === 'blank') target.kind = 'spread';
       const tv = getActiveVariant(target)!;
-      // Preserve existing placed photos in visual order + keep text overlays intact
+      const preserveCrops = opts?.preserveManualCrops !== false;
+      // Preserve existing placed photos + keep texts, shapes & decorations intact!
+      const prevPhotoEls = tv.elements.filter((e): e is FreePhotoElement => e.kind === 'photo');
+      const prevByPhotoId = new Map<string, FreePhotoElement>();
+      for (const el of prevPhotoEls) {
+        if (el.photoId) prevByPhotoId.set(el.photoId, el);
+      }
       const existingPhotoIds = getPlacedPhotoIds(tv);
-      const textOverlays = tv.elements.filter((e) => e.kind === 'text');
+      // Optional shuffle rotation for Shuffle Assignments workflow
+      const seed = opts?.assignmentSeed ?? 0;
+      const orderedIds =
+        seed > 0 && existingPhotoIds.length > 1
+          ? existingPhotoIds.map((_, i) => existingPhotoIds[(i + seed) % existingPhotoIds.length])
+          : existingPhotoIds;
+
+      const nonPhotoOverlays = tv.elements.filter((e) => e.kind !== 'photo');
       const box = getSpreadContentBoxes(draft.config, { ...tv, sheetSplit: false }).full!;
       const rects = computePresetFramesMm(preset, box, tv.gapMm);
 
       // Carry over uniform border/radius styling if present
-      const firstExisting = tv.elements.find((e): e is FreePhotoElement => e.kind === 'photo');
+      const firstExisting = prevPhotoEls[0];
       const borderW = firstExisting?.borderWidthMm ?? 0;
       const borderC = firstExisting?.borderColor ?? '#FFFFFF';
       const cornerR = firstExisting?.cornerRadiusMm ?? 0;
 
       const frameElements: FreePhotoElement[] = rects.map((r, i) => {
-        const pid = i < existingPhotoIds.length ? existingPhotoIds[i] : null;
+        const pid = i < orderedIds.length ? orderedIds[i] : null;
+        const prev = pid ? prevByPhotoId.get(pid) : undefined;
         return {
           id: makeId('pf'),
           kind: 'photo',
@@ -1351,24 +1442,36 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
           y: r.y,
           w: r.w,
           h: r.h,
-          rotation: 0,
-          borderWidthMm: borderW,
-          borderColor: borderC,
-          cornerRadiusMm: cornerR,
-          crop: null,
-          cropPanX: 0,
-          cropPanY: 0,
-          cropZoom: 1,
+          rotation: prev?.locked ? prev.rotation : 0,
+          borderWidthMm: prev?.borderWidthMm ?? borderW,
+          borderColor: prev?.borderColor ?? borderC,
+          cornerRadiusMm: prev?.cornerRadiusMm ?? cornerR,
+          crop: preserveCrops && prev ? prev.crop : null,
+          cropPanX: preserveCrops && prev ? (prev.cropPanX ?? 0) : 0,
+          cropPanY: preserveCrops && prev ? prev.cropPanY : undefined,
+          cropZoom: preserveCrops && prev ? (prev.cropZoom ?? 1) : 1,
+          fitMode: prev?.fitMode,
+          flipX: prev?.flipX,
+          flipY: prev?.flipY,
+          opacity: prev?.opacity ?? 1,
+          blendMode: prev?.blendMode,
+          shadow: prev?.shadow,
+          mask: prev?.mask,
+          effect: prev?.effect,
+          adjustments: prev?.adjustments,
+          locked: prev?.locked,
+          visible: prev?.visible ?? true,
         };
       });
 
       returnedCount = Math.max(0, existingPhotoIds.length - preset.frames.length);
       placeholderCount = Math.max(0, preset.frames.length - existingPhotoIds.length);
       tv.editorMode = 'free';
-      tv.sheetSplit = false;
+      if (opts?.strictPage !== undefined) tv.sheetSplit = opts.strictPage;
+      else tv.sheetSplit = false;
       tv.activePresetId = preset.id;
       tv.trees = { full: null, left: null, right: null };
-      tv.elements = [...frameElements, ...textOverlays];
+      tv.elements = [...frameElements, ...nonPhotoOverlays];
       tv.layoutScore = null;
     });
     set({ selectedElId: null, selectedPhotoId: null });
@@ -1474,6 +1577,17 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         }
       });
     });
+  },
+
+  deleteElementById: (elId) => {
+    const sp = getActiveSpread(get());
+    if (!sp || sp.isLocked) return;
+    get().mutate('Delete Element', (draft) => {
+      const target = draft.spreads.find((s) => s.id === sp.id)!;
+      const tv = getActiveVariant(target)!;
+      tv.elements = tv.elements.filter((e) => e.id !== elId);
+    });
+    if (get().selectedElId === elId) set({ selectedElId: null, selectedPhotoId: null });
   },
 
   clearOrRemoveSelectedElement: () => {
@@ -1703,28 +1817,28 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   addShapeElement: (shapeType) => {
     const sp = getActiveSpread(get());
     if (!sp || sp.isLocked) return;
+    const activePage = get().pageViewMode === 'right' ? 'right' : 'left';
     let newId = '';
     get().mutate(`Add ${shapeType}`, (draft) => {
       const t = draft.spreads.find((s) => s.id === sp.id)!;
       const v = getActiveVariant(t)!;
+      const res = resolveVariantElements(draft.config, v);
+      const existing = [...res.photos, ...res.texts, ...res.shapes, ...res.decorations];
       const tw = draft.config.trimWidthMm;
       const th = draft.config.trimHeightMm;
-      const halfW = tw / 2;
-      const safeM = Math.max(10, draft.config.safeMarginMm || 12);
       const isLine = shapeType === 'line' || shapeType === 'divider';
-      const maxPageW = Math.max(20, halfW - safeM * 2);
-      const w = isLine ? Math.min(maxPageW, tw * 0.32) : Math.min(maxPageW, th * 0.32);
+      const w = isLine ? Math.min(tw * 0.32, 220) : Math.min(tw * 0.24, th * 0.32);
       const h = isLine ? 6 : Math.min(th * 0.32, w);
-      // Place strictly on Page 1 lower-safe zone (never across the center crease!)
+      const pos = findSafeInsertionRect(draft.config, existing, w, h, { page: activePage, preferV: 'bottom' });
       const el: ShapeElement = {
         id: makeId('sh'),
         kind: 'shape',
         shapeType,
         name: `Shape (${shapeType})`,
-        x: Number(safeM.toFixed(2)),
-        y: Number(Math.max(safeM, th - h - safeM).toFixed(2)),
-        w: Number(w.toFixed(2)),
-        h: Number(h.toFixed(2)),
+        x: pos.x,
+        y: pos.y,
+        w: pos.w,
+        h: pos.h,
         rotation: 0,
         fill: shapeType === 'frame' ? 'transparent' : 'rgba(245,158,11,0.18)',
         stroke: '#C8A054',
@@ -1744,17 +1858,17 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     const sp = getActiveSpread(get());
     const asset = DECORATION_ASSETS.find((a) => a.id === assetId);
     if (!sp || sp.isLocked || !asset) return;
+    const activePage = get().pageViewMode === 'right' ? 'right' : 'left';
     let newId = '';
     get().mutate(`Add ${asset.name}`, (draft) => {
       const t = draft.spreads.find((s) => s.id === sp.id)!;
       const v = getActiveVariant(t)!;
-      const tw = draft.config.trimWidthMm;
+      const res = resolveVariantElements(draft.config, v);
+      const existing = [...res.photos, ...res.texts, ...res.shapes, ...res.decorations];
       const th = draft.config.trimHeightMm;
-      const halfW = tw / 2;
-      const safeM = Math.max(10, draft.config.safeMarginMm || 12);
       const h = th * 0.22;
-      const w = Math.min(halfW - safeM * 2, h * asset.aspect);
-      // Place strictly on Page 1 top-safe zone (avoids center crease & central subjects)
+      const w = h * asset.aspect;
+      const pos = findSafeInsertionRect(draft.config, existing, w, h, { page: activePage, preferV: 'top' });
       const el: DecorationElement = {
         id: makeId('deco'),
         kind: 'decoration',
@@ -1762,10 +1876,10 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         assetId: asset.id,
         svgMarkup: asset.svgMarkup,
         tint: asset.defaultTint,
-        x: Number(safeM.toFixed(2)),
-        y: Number(safeM.toFixed(2)),
-        w: Number(w.toFixed(2)),
-        h: Number(h.toFixed(2)),
+        x: pos.x,
+        y: pos.y,
+        w: pos.w,
+        h: pos.h,
         rotation: 0,
         opacity: 0.95,
         visible: true,
@@ -2172,26 +2286,25 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   addTypographyPreset: (preset) => {
     const sp = getActiveSpread(get());
     if (!sp || sp.isLocked) return;
+    const activePage = get().pageViewMode === 'right' ? 'right' : 'left';
     let newId = '';
     get().mutate(`Add ${preset.label}`, (draft) => {
       const t = draft.spreads.find((s) => s.id === sp.id)!;
       const v = getActiveVariant(t)!;
-      const tw = draft.config.trimWidthMm;
-      const th = draft.config.trimHeightMm;
-      const halfW = tw / 2;
-      const safeM = Math.max(10, draft.config.safeMarginMm || 12);
-      const w = Math.max(40, halfW - safeM * 2);
+      const res = resolveVariantElements(draft.config, v);
+      const existing = [...res.photos, ...res.texts, ...res.shapes, ...res.decorations];
+      const w = Math.min(draft.config.trimWidthMm * 0.42, 220);
       const h = Math.max(24, preset.fontSizeMm * 2.4);
-      // Place strictly inside Page 1 bottom safe zone (never across the center crease!)
+      const pos = findSafeInsertionRect(draft.config, existing, w, h, { page: activePage, preferV: 'bottom' });
       const el: TextElement = {
         id: makeId('txt'),
         kind: 'text',
         name: preset.label,
         text: preset.text,
-        x: Number(safeM.toFixed(2)),
-        y: Number(Math.max(safeM, th - h - safeM).toFixed(2)),
-        w: Number(w.toFixed(2)),
-        h: Number(h.toFixed(2)),
+        x: pos.x,
+        y: pos.y,
+        w: pos.w,
+        h: pos.h,
         fontFamily: preset.fontFamily,
         fontSizeMm: preset.fontSizeMm,
         fontWeight: preset.fontWeight,

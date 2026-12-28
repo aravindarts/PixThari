@@ -98,8 +98,17 @@ function readRegistry(): RegistryEntry[] {
 }
 
 function writeRegistry(entries: RegistryEntry[]): void {
-  fs.mkdirSync(path.dirname(registryPath()), { recursive: true });
-  fs.writeFileSync(registryPath(), JSON.stringify(entries, null, 2));
+  const target = registryPath();
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmpPath = `${target}.${process.pid}.${Date.now()}.tmp`;
+  const fd = fs.openSync(tmpPath, 'w');
+  try {
+    fs.writeFileSync(fd, JSON.stringify(entries, null, 2), 'utf-8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpPath, target);
 }
 
 function getDb(projectId: string): ProjectDatabase {
@@ -469,9 +478,21 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('project:backup', (_e, projectId: string) => getDb(projectId).createBackupCopy());
+  ipcMain.handle('project:verifyIntegrity', (_e, projectId: string) => getDb(projectId).verifyIntegrity());
 
   ipcMain.handle('album:saveState', (_e, projectId: string, config, chapters, spreads) => {
-    getDb(projectId).saveMutableState(config, chapters, spreads);
+    const db = getDb(projectId);
+    const res = db.saveMutableState(config, chapters, spreads);
+    // Keep registry display name/timestamp synced strictly by immutable project ID
+    const reg = readRegistry();
+    let changed = false;
+    const updatedReg = reg.map((entry) => {
+      if (entry.id !== projectId) return entry;
+      if (entry.name !== config.name) changed = true;
+      return { ...entry, name: config.name, updatedAt: res.savedAt };
+    });
+    if (changed) writeRegistry(updatedReg);
+    return res;
   });
 
   ipcMain.handle('photos:cancelImport', () => {
@@ -646,7 +667,24 @@ function registerIpc(): void {
 
     const pixelWidth = mmToPx(tw + (st.config.bleedMm || 0) * 2, dpi);
     const pixelHeight = mmToPx(th + (st.config.bleedMm || 0) * 2, dpi);
-    return { indices, blockers, warnings, pixelWidth, pixelHeight, megapixels: Number(((pixelWidth * pixelHeight) / 1e6).toFixed(2)) };
+    const criticalCount =
+      blockers.length + warnings.filter((w) => w.includes('[CRITICAL]')).length;
+    const spreadReports = indices.map((idx) => {
+      const sp = st.spreads[idx];
+      const v = sp.variants[sp.activeVariant] || sp.variants[0];
+      const r = analyzeSpreadQuality(sp, v, st.config, photosById, { globalPlacedCounts: globalCounts });
+      return { spreadIndex: idx, spreadId: sp.id, status: r.status, finalScore: r.finalScore, gutterCrossings: r.gutterCrossings };
+    });
+    return {
+      indices,
+      blockers,
+      warnings,
+      pixelWidth,
+      pixelHeight,
+      megapixels: Number(((pixelWidth * pixelHeight) / 1e6).toFixed(2)),
+      criticalCount,
+      spreadReports,
+    };
   });
 
   ipcMain.handle('export:cancel', () => {

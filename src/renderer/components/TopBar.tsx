@@ -7,7 +7,7 @@ export function TopBar() {
   const {
     theme, toggleTheme, view, setView, project, closeProject, setModal,
     importPhotos, undo, redo, undoStack, redoStack, setPreviewOpen, mutate,
-    setShortcutHelpOpen, setDemoModalMode, setAlbumHealthOpen,
+    setShortcutHelpOpen, setDemoModalMode, setAlbumHealthOpen, saveStatus, lastSaveError, retrySave,
   } = useAlbumStore();
 
   const btnBase = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
@@ -51,6 +51,19 @@ export function TopBar() {
         </button>
         <PixThariLogo size={20} />
         <span className="font-semibold truncate max-w-[180px]">{project.config.name}</span>
+        <button
+          onClick={() => (saveStatus === 'failed' ? void retrySave() : undefined)}
+          title={saveStatus === 'failed' ? `Save failed: ${lastSaveError || 'unknown'} — click to retry` : saveStatus === 'saving' ? 'Saving changes locally…' : 'All changes saved locally'}
+          className={`px-2 py-0.5 rounded-full text-[10px] font-medium border shrink-0 ${
+            saveStatus === 'failed'
+              ? 'bg-red-500/15 border-red-500/50 text-red-300 cursor-pointer hover:bg-red-500/25'
+              : saveStatus === 'saving'
+              ? 'bg-amber-500/12 border-amber-500/40 text-amber-300 cursor-default'
+              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 cursor-default'
+          }`}
+        >
+          {saveStatus === 'failed' ? 'Save Failed · Retry' : saveStatus === 'saving' ? 'Saving…' : 'Saved'}
+        </button>
         <select
           value={project.config.status}
           onChange={(e) => mutate('Status', (d) => { d.config.status = e.target.value as ProjectStatus; })}

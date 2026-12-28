@@ -447,7 +447,12 @@ export function Modals() {
               </div>
             </div>
             <div className="bg-elevated border border-line rounded-lg p-3 flex flex-col gap-1 text-xs max-h-36 overflow-y-auto">
-              <div className="text-[10px] uppercase text-dim font-semibold mb-0.5">Pre-Export Checks</div>
+              <div className="flex items-center justify-between mb-0.5">
+                <span className="text-[10px] uppercase text-dim font-semibold">Pre-Export Checks (Canonical Validator)</span>
+                {typeof validation.criticalCount === 'number' && validation.criticalCount > 0 && (
+                  <span className="text-[10px] font-semibold text-red-400 mono">{validation.criticalCount} critical issue(s)</span>
+                )}
+              </div>
               {validation.blockers.map((b, i) => <div key={i} className="text-red-400">⛔ {b}</div>)}
               {validation.warnings.map((w, i) => <div key={i} className="text-amber-400">⚠ {w}</div>)}
               {!validation.blockers.length && !validation.warnings.length && <div className="text-emerald-400">✓ All spreads passed missing-file, DPI, safe-zone &amp; gutter checks.</div>}

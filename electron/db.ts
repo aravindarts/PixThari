@@ -31,6 +31,32 @@ export interface RegistryEntry {
   isDemo?: boolean;
 }
 
+export interface SaveStateResult {
+  revision: number;
+  savedAt: string;
+  missingMediaRefs: string[];
+}
+
+export interface ProjectIntegrityReport {
+  ok: boolean;
+  sqliteIntegrity: string;
+  revision: number;
+  missingMediaRefs: string[];
+  backupFiles: string[];
+}
+
+function writeFileAtomicSync(targetPath: string, data: string): void {
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  const fd = fs.openSync(tmpPath, 'w');
+  try {
+    fs.writeFileSync(fd, data, 'utf-8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpPath, targetPath);
+}
+
 const SCHEMA_SQL = `
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
@@ -480,10 +506,15 @@ export class ProjectDatabase {
     this.db.prepare(`DELETE FROM proofing_comments WHERE id = ?`).run(id);
   }
 
-  public saveMutableState(config: ProjectConfig, chapters: ChapterRecord[], spreads: SpreadRecord[]): void {
+  public saveMutableState(config: ProjectConfig, chapters: ChapterRecord[], spreads: SpreadRecord[]): SaveStateResult {
     const now = new Date().toISOString();
+    const missingMediaRefs: string[] = [];
+    let revision = 1;
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      const prevRevRow = this.db.prepare(`SELECT value FROM meta WHERE key = 'save_revision'`).get() as { value: string } | undefined;
+      revision = (prevRevRow ? Number(prevRevRow.value) || 0 : 0) + 1;
+
       this.db
         .prepare(
           `UPDATE project_config SET
@@ -546,14 +577,22 @@ export class ProjectDatabase {
           );
           for (const pid of getPlacedPhotoIds(v)) {
             if (knownPhotos.has(pid)) insRef.run(sp.id, v.variantIndex, pid);
+            else if (!missingMediaRefs.includes(pid)) missingMediaRefs.push(pid);
           }
         }
       });
 
+      this.db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('save_revision', ?)`).run(String(revision));
+      this.db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('last_saved_at', ?)`).run(now);
       this.db.exec('COMMIT');
       this.writeManifest();
+      return { revision, savedAt: now, missingMediaRefs };
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Already rolled back
+      }
       throw err;
     }
   }
@@ -649,20 +688,72 @@ export class ProjectDatabase {
       .run(job.id, job.outputDir, job.format, job.dpi, job.colorIcc, job.spreadRange, job.status, job.createdAt);
   }
 
-  public createBackupCopy(): string {
+  public createBackupCopy(prefix = ''): string {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const dest = path.join(this.folderPath, 'backups', `${stamp}.sqlite`);
+    const dest = path.join(this.folderPath, 'backups', `${prefix}${stamp}.sqlite`);
     this.db.exec(`VACUUM INTO '${dest.replace(/'/g, "''")}'`);
     return dest;
+  }
+
+  public saveRollingRecoveryBackup(maxKeep = 5): string | null {
+    try {
+      const dest = this.createBackupCopy('auto-');
+      const backupsDir = path.join(this.folderPath, 'backups');
+      const autoFiles = fs
+        .readdirSync(backupsDir)
+        .filter((f) => f.startsWith('auto-') && f.endsWith('.sqlite'))
+        .sort()
+        .reverse();
+      for (const stale of autoFiles.slice(maxKeep)) {
+        try {
+          fs.unlinkSync(path.join(backupsDir, stale));
+        } catch {
+          // Ignore transient lock
+        }
+      }
+      return dest;
+    } catch {
+      return null;
+    }
+  }
+
+  public verifyIntegrity(): ProjectIntegrityReport {
+    const chk = this.db.prepare(`PRAGMA integrity_check`).get() as Record<string, string> | undefined;
+    const sqliteIntegrity = chk ? Object.values(chk)[0] : 'unknown';
+    const revRow = this.db.prepare(`SELECT value FROM meta WHERE key = 'save_revision'`).get() as { value: string } | undefined;
+    const revision = revRow ? Number(revRow.value) || 0 : 0;
+    const st = this.getFullState();
+    const known = new Set(st.photos.map((p) => p.id));
+    const missingMediaRefs: string[] = [];
+    for (const sp of st.spreads) {
+      for (const v of sp.variants) {
+        for (const pid of getPlacedPhotoIds(v)) {
+          if (!known.has(pid) && !missingMediaRefs.includes(pid)) missingMediaRefs.push(pid);
+        }
+      }
+    }
+    const backupsDir = path.join(this.folderPath, 'backups');
+    const backupFiles = fs.existsSync(backupsDir)
+      ? fs.readdirSync(backupsDir).filter((f) => f.endsWith('.sqlite')).sort().reverse()
+      : [];
+    return {
+      ok: sqliteIntegrity === 'ok' && missingMediaRefs.length === 0,
+      sqliteIntegrity,
+      revision,
+      missingMediaRefs,
+      backupFiles,
+    };
   }
 
   public writeManifest(): void {
     const cfg = this.getConfig();
     const photoCount = (this.db.prepare(`SELECT COUNT(*) AS c FROM photos`).get() as { c: number }).c;
     const spreadCount = (this.db.prepare(`SELECT COUNT(*) AS c FROM spreads`).get() as { c: number }).c;
+    const revRow = this.db.prepare(`SELECT value FROM meta WHERE key = 'save_revision'`).get() as { value: string } | undefined;
     const manifest = {
       id: this.projectId,
       schemaVersion: 2,
+      saveRevision: revRow ? Number(revRow.value) || 0 : 0,
       name: cfg.name,
       status: cfg.status,
       unit: cfg.unit,
@@ -674,7 +765,7 @@ export class ProjectDatabase {
       hoursSavedSeconds: cfg.hoursSavedSeconds || 0,
       updatedAt: new Date().toISOString(),
     };
-    fs.writeFileSync(path.join(this.folderPath, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    writeFileAtomicSync(path.join(this.folderPath, 'manifest.json'), JSON.stringify(manifest, null, 2));
   }
 
   public close(): void {

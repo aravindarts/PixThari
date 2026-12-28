@@ -74,6 +74,7 @@ export function EditorView() {
   const [photoQuickFilter, setPhotoQuickFilter] = useState<'none' | 'fav' | 'dup'>('none');
   const [creativeTab, setCreativeTab] = useState<CreativeTab | null>(null);
   const [dragSpreadIdx, setDragSpreadIdx] = useState<number | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
 
   if (!project) return null;
   const spread = getActiveSpread(store);
@@ -87,6 +88,8 @@ export function EditorView() {
   }
   const usedIds = new Set<string>(usageCounts.keys());
   const unusedCount = project.photos.filter((p) => !usedIds.has(p.id) && p.status !== 'reject').length;
+  const reusedCount = Array.from(usageCounts.values()).filter((c) => c > 1).length;
+  const unassignedChCount = project.photos.filter((p) => !p.chapterId && p.status !== 'reject').length;
   const missingCount = project.photos.filter((p) => p.isMissing).length;
 
   const resolved = spread && variant
@@ -220,6 +223,13 @@ export function EditorView() {
                       </button>
                     ))}
                   </div>
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-1 text-[9.5px] text-dim mono">
+                    <span>Total {project.photos.length}</span>
+                    <span>Placed {usedIds.size}</span>
+                    <span>Unused {unusedCount}</span>
+                    {reusedCount > 0 && <span className="text-amber-400">Reused {reusedCount}</span>}
+                    {unassignedChCount > 0 && <span>No Ch {unassignedChCount}</span>}
+                  </div>
                   <div className="flex items-center justify-between gap-1 text-[10px]">
                     <div className="flex items-center gap-1">
                       <button onClick={() => setPhotoQuickFilter(photoQuickFilter === 'fav' ? 'none' : 'fav')} className={`px-1.5 py-0.5 rounded border cursor-pointer ${photoQuickFilter === 'fav' ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-line text-muted'}`}>★ Fav</button>
@@ -352,6 +362,12 @@ export function EditorView() {
         <div
           ref={stageRef}
           onDragOver={(e) => e.preventDefault()}
+          onClick={() => ctxMenu && setCtxMenu(null)}
+          onContextMenu={(e) => {
+            if (!selPhotoEl && !selText && !selShape && !selDeco) return;
+            e.preventDefault();
+            setCtxMenu({ x: Math.min(window.innerWidth - 200, e.clientX), y: Math.min(window.innerHeight - 280, e.clientY) });
+          }}
           onDrop={(e) => {
             e.preventDefault();
             const pid = e.dataTransfer.getData('text/album-photo-id');
@@ -360,6 +376,33 @@ export function EditorView() {
           }}
           className="flex-1 relative overflow-hidden flex items-center justify-center"
         >
+          {ctxMenu && spread && variant && (
+            <div
+              style={{ left: ctxMenu.x, top: ctxMenu.y }}
+              onClick={(e) => e.stopPropagation()}
+              className="fixed z-[120] w-48 bg-panel border border-line-strong rounded-lg shadow-2xl py-1 text-xs flex flex-col"
+            >
+              {selPhotoEl && (
+                <>
+                  <button onClick={() => { updateElement(selPhotoEl.id, { fitMode: 'fit', cropPanY: 0, cropZoom: 1 }); setCtxMenu(null); }} className="px-3 py-1.5 text-left hover:bg-hover cursor-pointer">Fit Entire Photo</button>
+                  <button onClick={() => { updateElement(selPhotoEl.id, { fitMode: 'fill' }); setCtxMenu(null); }} className="px-3 py-1.5 text-left hover:bg-hover cursor-pointer">Fill Frame</button>
+                  <button onClick={() => { updateElement(selPhotoEl.id, { mask: 'none' }); setCtxMenu(null); }} className="px-3 py-1.5 text-left hover:bg-hover cursor-pointer">Remove Mask</button>
+                  <button onClick={() => { copyPhotoStyle(); setCtxMenu(null); }} className="px-3 py-1.5 text-left hover:bg-hover cursor-pointer">Copy Style</button>
+                  <button onClick={() => { pastePhotoStyle(); setCtxMenu(null); }} disabled={!copiedStyle} className="px-3 py-1.5 text-left hover:bg-hover disabled:opacity-40 cursor-pointer">Paste Style</button>
+                  <button onClick={() => { resetSelectedPhotoStyle(); setCtxMenu(null); }} className="px-3 py-1.5 text-left hover:bg-hover cursor-pointer">Reset Style</button>
+                  <button onClick={() => { setLeftTab('photos'); setPoolFilter('all'); if (selPhoto) setPhotoSearch(selPhoto.filename); setCtxMenu(null); }} className="px-3 py-1.5 text-left hover:bg-hover cursor-pointer">Find in Photo Library</button>
+                  <div className="h-px bg-line my-1" />
+                </>
+              )}
+              {selectedElId && (
+                <>
+                  <button onClick={() => { toggleElementLock(selectedElId); setCtxMenu(null); }} className="px-3 py-1.5 text-left hover:bg-hover cursor-pointer">Toggle Lock</button>
+                  <button onClick={() => { duplicateElement(selectedElId); setCtxMenu(null); }} className="px-3 py-1.5 text-left hover:bg-hover cursor-pointer">Duplicate Element</button>
+                  <button onClick={() => { clearOrRemoveSelectedElement(); setCtxMenu(null); }} className="px-3 py-1.5 text-left hover:bg-red-500/20 text-red-400 cursor-pointer">Clear / Delete</button>
+                </>
+              )}
+            </div>
+          )}
           {creaseCrossingCount > 0 && spread && variant && !spread.isLocked && (
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-lg bg-red-950/92 border border-red-500/60 text-red-100 text-xs flex items-center gap-2.5 shadow-xl backdrop-blur">
               <span>⚠ {creaseCrossingCount} photo{creaseCrossingCount > 1 ? 's' : ''} cross{creaseCrossingCount === 1 ? 'es' : ''} the center gutter</span>
@@ -634,6 +677,56 @@ export function EditorView() {
                     className={`px-2 py-1 rounded border cursor-pointer ${selText.align === 'right' ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' : 'bg-app border-line text-muted'}`}
                   >R</button>
                 </div>
+                <div className="flex items-center gap-2 text-[10px]">
+                  <span className="w-12 text-dim">Line H</span>
+                  <input
+                    type="range" min={0.8} max={2.5} step={0.05}
+                    value={selText.lineHeight ?? 1.25}
+                    onChange={(e) => updateElement(selText.id, { lineHeight: Number(e.target.value) }, `lh:${selText.id}`)}
+                    className="flex-1 accent-amber-500"
+                  />
+                  <span className="w-9 text-right mono">{(selText.lineHeight ?? 1.25).toFixed(2)}</span>
+                </div>
+                <div className="flex items-center gap-2 text-[10px]">
+                  <span className="w-12 text-dim">Opacity</span>
+                  <input
+                    type="range" min={10} max={100}
+                    value={Math.round((selText.opacity ?? 1) * 100)}
+                    onChange={(e) => updateElement(selText.id, { opacity: Number(e.target.value) / 100 }, `top:${selText.id}`)}
+                    className="flex-1 accent-amber-500"
+                  />
+                  <span className="w-9 text-right mono">{Math.round((selText.opacity ?? 1) * 100)}%</span>
+                </div>
+                <div className="flex items-center gap-2 text-[10px]">
+                  <span className="w-12 text-dim">Rotate</span>
+                  <input
+                    type="range" min={-45} max={45} step={0.5}
+                    value={selText.rotation || 0}
+                    onChange={(e) => updateElement(selText.id, { rotation: Number(e.target.value) }, `trot:${selText.id}`)}
+                    className="flex-1 accent-amber-500"
+                  />
+                  <span className="w-9 text-right mono">{(selText.rotation || 0).toFixed(0)}°</span>
+                </div>
+                <div className="grid grid-cols-4 gap-1 text-[10px]">
+                  {(['none', 'uppercase', 'lowercase', 'capitalize'] as const).map((tr) => (
+                    <button
+                      key={tr}
+                      onClick={() => updateElement(selText.id, { textTransform: tr })}
+                      className={`py-0.5 rounded border cursor-pointer ${(selText.textTransform || 'none') === tr ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' : 'bg-app border-line text-muted'}`}
+                    >
+                      {tr === 'none' ? 'Aa' : tr === 'uppercase' ? 'AA' : tr === 'lowercase' ? 'aa' : 'Title'}
+                    </button>
+                  ))}
+                </div>
+                <label className="flex items-center justify-between text-[10px] text-dim cursor-pointer">
+                  <span>Text Drop Shadow</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(selText.shadow?.enabled)}
+                    onChange={(e) => updateElement(selText.id, { shadow: { ...(selText.shadow || DEFAULT_SHADOW), blurMm: selText.shadow?.blurMm ?? 3, offsetYMm: selText.shadow?.offsetYMm ?? 1.5, enabled: e.target.checked } })}
+                    className="accent-amber-500"
+                  />
+                </label>
               </div>
             ) : selPhotoEl && selPhoto ? (
               <>
@@ -697,6 +790,12 @@ export function EditorView() {
                       <span>Vertical ({Math.round(((selPhotoEl.cropPanY ?? 0) + 1) * 50)}%)</span>
                       <input type="range" min={-1} max={1} step={0.02} value={selPhotoEl.cropPanY ?? 0} onChange={(e) => updateElement(selPhotoEl.id, { cropPanY: Number(e.target.value) }, `panY:${selPhotoEl.id}`)} className="accent-amber-500" />
                     </label>
+                    <div className="grid grid-cols-4 gap-1 pt-0.5 text-[9.5px]">
+                      <button onClick={() => updateElement(selPhotoEl.id, { fitMode: 'fit', cropZoom: 1, cropPanX: 0, cropPanY: 0 })} className="py-1 rounded bg-app border border-line hover:border-accent cursor-pointer" title="Show entire uncropped photo">Fit All</button>
+                      <button onClick={() => updateElement(selPhotoEl.id, { fitMode: 'fill' })} className="py-1 rounded bg-app border border-line hover:border-accent cursor-pointer" title="Fill entire frame">Fill</button>
+                      <button onClick={() => updateElement(selPhotoEl.id, { cropPanX: 0, cropPanY: 0 })} className="py-1 rounded bg-app border border-line hover:border-accent cursor-pointer" title="Center focal point">Center</button>
+                      <button onClick={() => updateElement(selPhotoEl.id, { fitMode: 'fill', cropPanX: 0, cropPanY: -0.65 })} className="py-1 rounded bg-app border border-line hover:border-accent cursor-pointer" title="Bias crop upward to protect heads/faces">Top-Safe</button>
+                    </div>
                   </div>
                 )}
                 <div className="bg-elevated border border-line rounded-lg p-2.5 flex flex-col gap-2">
@@ -1141,6 +1240,16 @@ export function EditorView() {
                         <span className="w-9 text-right mono">{selPhotoEl.shadow.blurMm.toFixed(0)}</span>
                       </div>
                       <div className="flex items-center gap-2 text-[10px]">
+                        <span className="w-10 text-dim">Offset X</span>
+                        <input
+                          type="range" min={-12} max={12} step={0.5}
+                          value={selPhotoEl.shadow.offsetXMm}
+                          onChange={(e) => updateElement(selPhotoEl.id, { shadow: { ...selPhotoEl.shadow!, offsetXMm: Number(e.target.value) } }, `shx:${selPhotoEl.id}`)}
+                          className="flex-1 accent-amber-500"
+                        />
+                        <span className="w-9 text-right mono">{selPhotoEl.shadow.offsetXMm.toFixed(1)}</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[10px]">
                         <span className="w-10 text-dim">Offset Y</span>
                         <input
                           type="range" min={-12} max={16} step={0.5}
@@ -1149,6 +1258,15 @@ export function EditorView() {
                           className="flex-1 accent-amber-500"
                         />
                         <span className="w-9 text-right mono">{selPhotoEl.shadow.offsetYMm.toFixed(1)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="text-dim">Color</span>
+                        <input
+                          type="color"
+                          value={selPhotoEl.shadow.color || '#000000'}
+                          onChange={(e) => updateElement(selPhotoEl.id, { shadow: { ...selPhotoEl.shadow!, color: e.target.value } })}
+                          className="w-8 h-5 rounded cursor-pointer bg-transparent"
+                        />
                       </div>
                       <div className="flex items-center gap-2 text-[10px]">
                         <span className="w-10 text-dim">Alpha</span>
@@ -1291,10 +1409,7 @@ export function EditorView() {
               onToggleVisible={toggleElementVisible}
               onToggleLock={toggleElementLock}
               onDuplicate={duplicateElement}
-              onDelete={(id) => {
-                selectElement(id, null);
-                setTimeout(() => clearOrRemoveSelectedElement(), 0);
-              }}
+              onDelete={(id) => store.deleteElementById(id)}
               onMoveZ={moveLayerZ}
               onRename={renameElement}
             />

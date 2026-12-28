@@ -41,7 +41,8 @@ export interface AlbumApi {
   duplicateProject: (projectId: string) => Promise<ProjectSummary>;
   renameProject: (projectId: string, name: string) => Promise<void>;
   backupProject: (projectId: string) => Promise<string>;
-  saveState: (projectId: string, config: ProjectConfig, chapters: ChapterRecord[], spreads: SpreadRecord[]) => Promise<void>;
+  verifyIntegrity: (projectId: string) => Promise<{ ok: boolean; sqliteIntegrity: string; revision: number; missingMediaRefs: string[]; backupFiles: string[] }>;
+  saveState: (projectId: string, config: ProjectConfig, chapters: ChapterRecord[], spreads: SpreadRecord[]) => Promise<{ revision: number; savedAt: string; missingMediaRefs: string[] }>;
   importPhotos: (projectId: string, chapterId: string | null) => Promise<{ added: PhotoRecord[]; skipped: number; cancelled: boolean }>;
   cancelImport: () => Promise<void>;
   onImportProgress: (cb: (ev: ImportProgressEvent) => void) => () => void;
@@ -95,6 +96,7 @@ const api: AlbumApi = {
   duplicateProject: (id) => ipcRenderer.invoke('project:duplicate', id),
   renameProject: (id, name) => ipcRenderer.invoke('project:rename', id, name),
   backupProject: (id) => ipcRenderer.invoke('project:backup', id),
+  verifyIntegrity: (id) => ipcRenderer.invoke('project:verifyIntegrity', id),
   saveState: (id, config, chapters, spreads) => ipcRenderer.invoke('album:saveState', id, config, chapters, spreads),
   importPhotos: (id, chapterId) => ipcRenderer.invoke('photos:import', id, chapterId),
   cancelImport: () => ipcRenderer.invoke('photos:cancelImport'),

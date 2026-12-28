@@ -287,6 +287,7 @@ export interface TextElement extends Rect {
   rotation: number;
   lineHeight?: number;
   letterSpacing?: number; // px / mm tracking
+  textTransform?: 'none' | 'uppercase' | 'lowercase' | 'capitalize';
   strokeColor?: string | null;
   strokeWidthMm?: number;
   // Pro Studio optional fields
@@ -474,6 +475,14 @@ export interface ExportValidationResult {
   pixelWidth: number;
   pixelHeight: number;
   megapixels: number;
+  criticalCount?: number;
+  spreadReports?: Array<{
+    spreadIndex: number;
+    spreadId: string;
+    status: 'valid' | 'warning' | 'invalid';
+    finalScore: number;
+    gutterCrossings: number;
+  }>;
 }
 
 export interface ExportOptions {
